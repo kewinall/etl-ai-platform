@@ -2,7 +2,9 @@ name: etl-ai-trial
 
 services:
   db:
-    image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    build: ./database
+    image: etl-ai-db:${ETL_AI_IMAGE_TAG:-local}
+    mem_limit: 2g
     environment:
       POSTGRES_DB: etl_ai
       POSTGRES_USER: etl_ai
@@ -24,6 +26,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     image: etl-ai-api:${ETL_AI_IMAGE_TAG:-local}
+    mem_limit: 1g
+    cap_drop: [ALL]
     depends_on:
       db:
         condition: service_healthy
@@ -37,6 +41,7 @@ services:
       - artifacts:/var/lib/etl-ai/artifacts
     networks: [internal]
     restart: unless-stopped
+    security_opt: [no-new-privileges:true]
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=64m
@@ -46,11 +51,13 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     image: etl-ai-web:${ETL_AI_IMAGE_TAG:-local}
+    mem_limit: 256m
     depends_on: [api]
     ports:
       - "192.168.88.150:18443:8080"
     networks: [internal]
     restart: unless-stopped
+    security_opt: [no-new-privileges:true]
     read_only: true
     tmpfs:
       - /var/cache/nginx:rw,nosuid,nodev,size=16m

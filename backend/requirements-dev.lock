@@ -40,6 +40,10 @@ packaging==26.3
     # via pytest
 pluggy==1.7.0
     # via pytest
+psycopg[binary]==3.3.6
+    # via -r requirements.in
+psycopg-binary==3.3.6
+    # via psycopg
 pydantic==2.14.1
     # via fastapi
 pydantic-core==2.50.1
@@ -57,6 +61,7 @@ typing-extensions==4.16.0
     #   anyio
     #   fastapi
     #   opentelemetry-api
+    #   psycopg
     #   pydantic
     #   pydantic-core
     #   starlette

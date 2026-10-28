@@ -32,6 +32,7 @@ backend-test:
   script:
     - pip install -r backend/requirements-dev.lock
     - ruff check backend scripts
+    - python scripts/export_openapi.py --check
     - PYTHONPATH=backend pytest -q backend/tests
 
 image-build:
@@ -39,6 +40,9 @@ image-build:
   image: docker:29.9.0-cli@sha256:1a4c7cb63513f349bdad01fcc6e0f3f2f67d37b9da86f14dc0d4a0942eecda00
   script:
     - docker info --format '{{.ServerVersion}}'
+    - sh scripts/test_integration.sh
+    - docker build --pull=false -t "etl-ai-db:$CI_COMMIT_SHA" database
     - docker build --pull=false -t "etl-ai-api:$CI_COMMIT_SHA" backend
     - docker build --pull=false -t "etl-ai-web:$CI_COMMIT_SHA" frontend
-    - docker image inspect "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" --format '{{index .RepoTags 0}} {{.Id}}'
+    - sh scripts/check_images.sh "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA"
+    - docker image inspect "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA" --format '{{index .RepoTags 0}} {{.Id}}'

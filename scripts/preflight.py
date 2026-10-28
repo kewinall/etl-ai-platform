@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import socket
 import sys
@@ -23,8 +24,9 @@ def main() -> None:
     failures: list[str] = []
     available_mem = available_memory_bytes()
     available_disk = shutil.disk_usage(ROOT).free
-    if available_mem < 3 * 1024**3:
-        failures.append("memory available below 3 GiB")
+    new_memory = float(os.environ.get("ETL_AI_ADDITIONAL_MEMORY_GIB", "4")) * 1024**3
+    if new_memory < 0 or available_mem - new_memory < 3 * 1024**3:
+        failures.append("projected memory available after new services below 3 GiB")
     if available_disk < 20 * 1024**3:
         failures.append("disk available below 20 GiB")
     with socket.socket() as sock:
@@ -36,6 +38,7 @@ def main() -> None:
     if secret.exists() and (secret.stat().st_mode & 0o077):
         failures.append("db_password permissions must be 0600 or stricter")
     print(f"available_memory_gib={available_mem / 1024**3:.2f}")
+    print(f"projected_memory_gib={(available_mem - new_memory) / 1024**3:.2f}")
     print(f"available_disk_gib={available_disk / 1024**3:.2f}")
     print(f"trial_endpoint={TRIAL_IP}:{TRIAL_PORT}")
     if failures:
