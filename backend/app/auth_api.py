@@ -15,6 +15,7 @@ from app.access import (
 )
 from app.contracts import DomainError
 from app.db import connect
+from app.events import emit
 from app.identity import (
     ROLES,
     audit,
@@ -193,6 +194,7 @@ def create_project(data: ProjectInput, actor: Identity, key: Key = None):
                            (project_id, data.name)).fetchone()
         conn.execute("INSERT INTO memberships VALUES (%s,%s,ARRAY['project_admin'])", (project_id, data.owner_id))
         audit(conn, actor.id, data.owner_id, 'project_created', {'project_id': str(project_id)})
+        emit(conn,actor.id,project_id,'project_created',project_id,{'name':data.name},[data.owner_id])
         return row
 
     return control_command(actor,key,{"operation":"create_project",**data.model_dump(mode="json")},lambda c: require_admin(c,actor),action)
@@ -220,6 +222,7 @@ def set_member(project_id: UUID, user_id: UUID, data: MemberInput, actor: Identi
         else:
             conn.execute('DELETE FROM memberships WHERE project_id=%s AND user_id=%s', (project_id,user_id))
         audit(conn, actor.id, user_id, 'membership_changed', {'project_id': str(project_id), 'roles': data.roles})
+        emit(conn,actor.id,project_id,'membership_changed',user_id,{'user_id':str(user_id),'roles':data.roles})
         return {'roles': data.roles}
 
     return control_command(actor,key,{"operation":"set_member","project_id":str(project_id),"user_id":str(user_id),**data.model_dump()},lambda c: authorize(c,actor,project_id,roles={"project_admin"}),action)
@@ -239,6 +242,7 @@ def create_environment(project_id: UUID, data: EnvironmentInput, actor: Identity
         row = conn.execute('INSERT INTO environments(id,project_id,name,mode) VALUES (%s,%s,%s,%s) RETURNING *',
                            (uuid4(),project_id,data.name,data.mode)).fetchone()
         audit(conn, actor.id, actor.id, 'environment_created', {'environment_id': str(row['id'])})
+        emit(conn,actor.id,project_id,'environment_created',row['id'],{'name':data.name,'mode':data.mode})
         return row
 
     return control_command(actor,key,{"operation":"create_environment","project_id":str(project_id),**data.model_dump()},lambda c: authorize(c,actor,project_id,roles={"project_admin"}),action)
@@ -265,6 +269,7 @@ def environment_grant(project_id: UUID, environment_id: UUID, user_id: UUID,
             ON CONFLICT(project_id,environment_id,user_id) DO UPDATE SET actions=excluded.actions''',
             (project_id,environment_id,user_id,data.actions))
         audit(conn,actor.id,user_id,'environment_grant_changed', {'environment_id':str(environment_id),'actions':data.actions})
+        emit(conn,actor.id,project_id,'environment_grant_changed',environment_id,{'user_id':str(user_id),'actions':data.actions},[actor.id,user_id])
         return {'actions':data.actions}
 
     return control_command(actor,key,{"operation":"environment_grant","project_id":str(project_id),"environment_id":str(environment_id),"user_id":str(user_id),**data.model_dump()},lambda c: authorize(c,actor,project_id,roles={"project_admin"}),action)

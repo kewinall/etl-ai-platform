@@ -9,15 +9,15 @@ from psycopg.types.json import Jsonb
 from app.access import authorize
 from app.contracts import DomainError, digest
 from app.db import connect
+from app.events import emit
 
 
 def command(actor, project_id, key, payload, action):
     if not key or not 1 <= len(key) <= 128:
-        raise DomainError(422, "IDEMPOTENCY_KEY_REQUIRED", "請提供 1–128 字元的冪等鍵。")
+        raise DomainError(422, "IDEMPOTENCY_KEY_REQUIRED", "請提供1–128字元的冪等鍵。")
     fingerprint = digest(payload)
     with connect() as conn:
         authorize(conn, actor, project_id, write=True)
-        # Serialize same-key requests; authorization always precedes cached results.
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                      (f"{project_id}:{actor.id}:{key}",))
         old = conn.execute("""SELECT * FROM idempotency_results
@@ -26,13 +26,27 @@ def command(actor, project_id, key, payload, action):
         if old:
             if old["digest"] != fingerprint:
                 raise DomainError(409, "IDEMPOTENCY_MISMATCH", "相同冪等鍵的內容不一致。")
-            return old["response"], old["status"]
-        value, status = action(conn)
-        value = jsonable_encoder(value)
-        conn.execute("""INSERT INTO idempotency_results
-            (project_id,actor_id,key,digest,response,status) VALUES (%s,%s,%s,%s,%s,%s)""",
-            (project_id, actor.id, key, fingerprint, Jsonb(value), status))
-        return value, status
+            value, status = old['response'], old['status']
+        else:
+            try:
+                value, status = action(conn)
+            except DomainError as error:
+                if error.code != 'VERSION_CONFLICT':
+                    raise
+                # The rejection and draft must commit together. Never raise
+                # inside this transaction after saving the conflict draft.
+                draft = save_draft(conn,actor,project_id,UUID(error.details['job_id']),
+                                   error.details['base_version'],error.details['draft'],'conflict')
+                value, status = {'error': {'code':error.code,'message':error.message,
+                    'details':{**error.details,'draft_id':str(draft['id'])}}}, error.status
+            value = jsonable_encoder(value)
+            conn.execute("""INSERT INTO idempotency_results
+                (project_id,actor_id,key,digest,response,status) VALUES (%s,%s,%s,%s,%s,%s)""",
+                (project_id, actor.id, key, fingerprint, Jsonb(value), status))
+    if status >= 400:
+        error = value['error']
+        raise DomainError(status,error['code'],error['message'],**error['details'])
+    return value, status
 
 
 def job(conn, project_id, job_id, lock=False):
@@ -46,6 +60,7 @@ def job(conn, project_id, job_id, lock=False):
 def create_job(conn, actor, project_id, name):
     row = conn.execute("""INSERT INTO jobs(id,project_id,name,created_by)
         VALUES (%s,%s,%s,%s) RETURNING *""", (uuid4(), project_id, name, actor.id)).fetchone()
+    emit(conn,actor.id,project_id,'job_created',row['id'],{'job_id':str(row['id']),'name':name})
     return row, 201
 
 
@@ -55,7 +70,7 @@ def save_revision(conn, actor, project_id, job_id, etag, spec):
         raise DomainError(428, "IF_MATCH_REQUIRED", "保存必須附帶版本。")
     if etag != f'"{row["version"]}"':
         raise DomainError(409, "VERSION_CONFLICT", "已有較新版本，草稿尚未送出。",
-                          current_version=row["version"], draft=spec)
+                          current_version=row["version"], draft=spec, job_id=str(job_id), base_version=etag)
     revision_id = uuid4()
     fingerprint = digest(spec)
     revision = conn.execute("""INSERT INTO revisions
@@ -65,6 +80,8 @@ def save_revision(conn, actor, project_id, job_id, etag, spec):
          actor.id)).fetchone()
     conn.execute("UPDATE jobs SET head_revision_id=%s,version=version+1 WHERE id=%s",
                  (revision_id, job_id))
+    emit(conn,actor.id,project_id,'revision_saved',revision_id,
+         {'job_id':str(job_id),'revision_id':str(revision_id),'number':revision['number'],'digest':fingerprint})
     return revision, 201
 
 
@@ -96,6 +113,8 @@ def create_artifact(conn, actor, project_id, revision_id, filename, body):
         VALUES (%s,%s,%s,%s,'text/plain; charset=utf-8',%s,%s,%s) RETURNING *""",
         (artifact_id, project_id, revision_id, filename, hashlib.sha256(raw).hexdigest(),
          len(raw), actor.id)).fetchone()
+    emit(conn,actor.id,project_id,'artifact_created',artifact_id,
+         {'artifact_id':str(artifact_id),'revision_id':str(revision_id),'digest':row['digest']})
     return row, 201
 
 
@@ -134,3 +153,14 @@ def credential_command(actor, key, payload, action, token_field):
     value = dict(value)
     raw = derived_token(value.pop('_token_nonce'))
     return {**value, token_field: raw}
+
+
+def save_draft(conn, actor, project_id, job_id, base_version, spec, reason='manual'):
+    job(conn,project_id,job_id)
+    digest(spec)
+    row = conn.execute("""INSERT INTO drafts(id,project_id,job_id,user_id,base_version,spec,reason)
+        VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+        (uuid4(),project_id,job_id,actor.id,base_version,Jsonb(spec),reason)).fetchone()
+    emit(conn,actor.id,project_id,'draft_saved',row['id'],
+         {'job_id':str(job_id),'draft_id':str(row['id']),'reason':reason},recipients=[actor.id])
+    return row

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -41,6 +42,15 @@ def main() -> None:
     print(f"projected_memory_gib={(available_mem - new_memory) / 1024**3:.2f}")
     print(f"available_disk_gib={available_disk / 1024**3:.2f}")
     print(f"trial_endpoint={TRIAL_IP}:{TRIAL_PORT}")
+    for label, args in [
+        ("trial_containers", ["docker", "ps", "-a", "--filter", "label=com.docker.compose.project=etl-ai-trial", "--format", "json"]),
+        ("trial_volumes", ["docker", "volume", "ls", "--filter", "name=etl-ai-trial", "--format", "{{.Name}}"]),
+    ]:
+        try:
+            output = subprocess.check_output(args, text=True).strip()
+            print(f"{label}={output or 'none'}")
+        except (OSError, subprocess.CalledProcessError):
+            failures.append(f"{label} inventory unavailable")
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}", file=sys.stderr)

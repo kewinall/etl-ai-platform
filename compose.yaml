@@ -49,6 +49,24 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=64m
 
+  outbox:
+    image: etl-ai-api:${ETL_AI_IMAGE_TAG:-local}
+    command: ["python", "-m", "app.events"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ETL_AI_DATABASE_HOST: db
+      ETL_AI_DATABASE_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    networks: [internal]
+    restart: unless-stopped
+    mem_limit: 128m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=32m"]
+
   web:
     build:
       context: ./frontend

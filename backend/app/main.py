@@ -15,12 +15,14 @@ from app.auth_api import router as auth_router
 from app.contracts import DomainError, domain_error
 from app.db import connect
 from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, RevisionView
+from app.revision_api import router as revision_router
 
 app = FastAPI(title="ETL AI Platform", version="0.1.0", responses={
     status: {"model": ErrorEnvelope} for status in (401, 403, 404, 409, 422, 428, 429)
 })
 app.add_exception_handler(DomainError, domain_error)
 app.include_router(auth_router)
+app.include_router(revision_router)
 Identity = Annotated[Actor, Depends(current_actor)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key")]
 
