@@ -1,0 +1,163 @@
+{
+  "status": "PASS",
+  "runtime_commit": "da3d222e9773b8e3b00424eadbef00d600af17de",
+  "runtime_pipeline": 15,
+  "images": {
+    "api": "sha256:aa9e04e9bd9340749235cf34b69aed4172d221933bd715950a550dc1a0b2b0e1",
+    "db": "sha256:6fedcf3f642d16df156f3fac8db039efe6a7894a3edcb11d71b0b011b7751e12",
+    "web": "sha256:2a5dc2a57b37917b3d59f54d1d33d171fe99ef6f75d2a0cef49442af7a91b2e3"
+  },
+  "deployment_id": "20261028170819-6121bb0d",
+  "volumes": {
+    "artifacts": "etl-ai-trial-artifacts-restore-eb82666faec64a36963b47183de9a878",
+    "pgdata": "etl-ai-trial-pgdata-restore-eb82666faec64a36963b47183de9a878"
+  },
+  "browser": {
+    "status": "PASS",
+    "viewport": [
+      1280,
+      390
+    ],
+    "actual_api": true,
+    "activation": true,
+    "project_roles_environment": true,
+    "revision_evidence_trial_approval": true,
+    "todo_due": true,
+    "expired_session_buffer": true,
+    "keyboard_login_review_draft": true,
+    "two_page_conflict_buffer": true,
+    "browser_errors": []
+  },
+  "backups": [
+    {
+      "id": "071f56e4e7eb4735be767ea60d062efd",
+      "status": "COMPLETE",
+      "snapshot": "c7553eb89fc45d5b15025f8da2ac03889c640d465356960e25564fb2026e3181",
+      "snapshot_at": "2026-10-28T17:07:13.337089+00:00",
+      "bundle_sha256": "372c1527cebf4e38f6ab360cba46bb8db7093effe62daae825896d038031d8d8"
+    },
+    {
+      "id": "474283dba22d4dc7824ae8aae720d717",
+      "status": "COMPLETE",
+      "snapshot": "338c53f6678e103826a76936576badccb184814e172da173650440950fc52ffc",
+      "snapshot_at": "2026-10-28T16:56:36.773380+00:00",
+      "bundle_sha256": "831ccf0d884212bd27b17af25b183fae04b8de78b0163e9da03069119fc79506"
+    },
+    {
+      "id": "582ca707f13f4752956877fba81a4e68",
+      "status": "COMPLETE",
+      "snapshot": "7a41af1ebdaf877c44b9c12a20548336d9248ba2ed041ff6bcabbfb9d5b6d73e",
+      "snapshot_at": "2026-10-28T16:58:49.228769+00:00",
+      "bundle_sha256": "375632bda6b618c38ff51a32f4efd901f98afb25f13b68bfc54ceccbbe481868"
+    },
+    {
+      "id": "5d26581e64154d279c07349c96008a59",
+      "status": "COMPLETE",
+      "snapshot": "27ae0b09ca4b12056b95157a09c1faa406c8db3a8b26bd779eb97b08d1d30031",
+      "snapshot_at": "2026-10-28T17:07:55.003519+00:00",
+      "bundle_sha256": "a59639d5c95582007a56562a1238b23cf7b7e602d678803865620f403620e47c"
+    },
+    {
+      "id": "63f21feb2e794938878496f01c25244a",
+      "status": "COMPLETE",
+      "snapshot": "027bac44310c7a0add8858246ecce2c2cea39db55d739206a89d3520d783ede1",
+      "snapshot_at": "2026-10-28T17:05:04.557237+00:00",
+      "bundle_sha256": "741dc2d8b1224121995a64232aaf18272f55e99f1c7a9e56b3744e56e2a6c658"
+    },
+    {
+      "id": "ad88c7e8f0794b258dcf0f61e84a8191",
+      "status": "COMPLETE",
+      "snapshot": "9c4be4bf2da2dfa582d8d4b7e91770075f804186df70e0c9dea6105eaaecd5fa",
+      "snapshot_at": "2026-10-28T17:05:50.773536+00:00",
+      "bundle_sha256": "9b94342b500e0ecb930f0cd126366edc994b027dac13265cb303fb1db07d764f"
+    },
+    {
+      "id": "d58e0d815fc540bfa373f24c8831a801",
+      "status": "COMPLETE",
+      "snapshot": "9ea427ae83969c0a4534ca7d714b4811f1d37637d70ae974ffcd268c63224fd3",
+      "snapshot_at": "2026-10-28T17:04:12.736894+00:00",
+      "bundle_sha256": "5f7a14fd8f9c4891b26c0fb9b03b0a242c48a075377205c977fc7b57ca49b5c3"
+    },
+    {
+      "id": "fa4d9c8c933b48199d162d7aef5c5863",
+      "status": "CAPTURED",
+      "snapshot": "43be02af7887e44652a543597cfb0fee9b1a89677a94cd58c9090b2717085b5f",
+      "snapshot_at": "2026-10-28T16:55:14.513012+00:00",
+      "bundle_sha256": "e0edd6970f08e5c1b473d35e56d666c6cdfb8c393f6397b811ce2acb30965659"
+    }
+  ],
+  "rollbacks": [
+    {
+      "file": "rollback-20261028170514-c35a1a8e.json",
+      "status": "PASS",
+      "strategy": "compatible-image-only",
+      "before_commit": "da3d222e9773b8e3b00424eadbef00d600af17de",
+      "after_commit": "1141609b63fc6fb8dd7285198a71e3c1b029c4ad",
+      "before_volumes": {
+        "artifacts": "etl-ai-trial-artifacts-20261028165439-9a8e9baf",
+        "pgdata": "etl-ai-trial-pgdata-20261028165439-9a8e9baf"
+      },
+      "after_volumes": {
+        "artifacts": "etl-ai-trial-artifacts-20261028165439-9a8e9baf",
+        "pgdata": "etl-ai-trial-pgdata-20261028165439-9a8e9baf"
+      },
+      "dispatch": "paused",
+      "automatic_replay": false
+    },
+    {
+      "file": "rollback-20261028170607-dc4dbe9c.json",
+      "status": "PASS",
+      "strategy": "new-isolated-volumes",
+      "before_commit": "1141609b63fc6fb8dd7285198a71e3c1b029c4ad",
+      "after_commit": "1141609b63fc6fb8dd7285198a71e3c1b029c4ad",
+      "before_volumes": {
+        "artifacts": "etl-ai-trial-artifacts-20261028165439-9a8e9baf",
+        "pgdata": "etl-ai-trial-pgdata-20261028165439-9a8e9baf"
+      },
+      "after_volumes": {
+        "artifacts": "etl-ai-trial-artifacts-restore-d3e0a8248b5b4fc0a9831604683064c6",
+        "pgdata": "etl-ai-trial-pgdata-restore-d3e0a8248b5b4fc0a9831604683064c6"
+      },
+      "dispatch": "paused",
+      "automatic_replay": false
+    },
+    {
+      "file": "rollback-20261028170729-eac1e01a.json",
+      "status": "PASS",
+      "strategy": "new-isolated-volumes",
+      "before_commit": "1141609b63fc6fb8dd7285198a71e3c1b029c4ad",
+      "after_commit": "1141609b63fc6fb8dd7285198a71e3c1b029c4ad",
+      "before_volumes": {
+        "artifacts": "etl-ai-trial-artifacts-restore-d3e0a8248b5b4fc0a9831604683064c6",
+        "pgdata": "etl-ai-trial-pgdata-restore-d3e0a8248b5b4fc0a9831604683064c6"
+      },
+      "after_volumes": {
+        "artifacts": "etl-ai-trial-artifacts-restore-eb82666faec64a36963b47183de9a878",
+        "pgdata": "etl-ai-trial-pgdata-restore-eb82666faec64a36963b47183de9a878"
+      },
+      "dispatch": "paused",
+      "automatic_replay": false
+    }
+  ],
+  "raw_evidence_sha256": {
+    "p1-ops-check.log": "d55e949c49e3d04765b99e1b98745f8d675854c466cfcf0dc8ed38a2f35ad34b",
+    "p1-ops-final-tests.log": "1a93d38e3d2afb903250d08db116976f51f87631f32f7ea22aafd5f26ee019af",
+    "p1-first-deploy.log": "0c38bd9606190b72458f2da5fbd4a383c77b4057007e6b7443eab4c5ad7a1faf",
+    "p1-empty-backup.log": "df8a7cf2cc22f320f37dd05742de5a92c68ff7fb0aacdd932171938ead4b4897",
+    "p1-empty-backup-retry.log": "adfc6474c67e92d85b98d719cfb5a8191aa6d4c5e9a00c568eef796b0c916254",
+    "p1-populated-backup.log": "4f025d5946050dccb1b5c02e98eb7252aab82208e194b12b7e71298ad8b6456e",
+    "p1-upgrade.log": "151bf121ccff558bc605709c53f7d7336960540138f925cb0b21899a76a43f37",
+    "p1-compatible-rollback.log": "f77437fc780199165443eb3c65b9e38b4a183735a1c4cc538b6ed9cb55466a76",
+    "p1-isolated-rollback.log": "23d6808bc345c84c2fa6cf038185b90da0c5d28a8ce5e2e000422b3955703267",
+    "p1-clean-baseline-restore.log": "a8dddbc1f01d51243ebf8b3e6a855fe383cba6a28b50b8e9419e69a66185f9eb",
+    "p1-final-deploy.log": "3f22aad5d2e16ff781549876f78aac5fc333c6aae78cccf22719d771a9e44bbb",
+    "p1-lan-negative.txt": "63b510f0e1cde8daab019c65d9f0ed36da679d80fc1e4e56cd28ea1e617ea607",
+    "p1-restore-initialization-race.log": "a9e7f339062651b580b03714fefbd07f3f4a5877e92e741937285df3066d77be"
+  },
+  "limits": [
+    "No real AI/Hop/Vertica execution",
+    "Incompatible schema selection is a policy regression test; isolated restore and switch use real PostgreSQL and artifact bytes",
+    "LAN positive check originated on the host LAN address; negative source is Docker edge network"
+  ],
+  "first_admin": "private local activation file; no user password set"
+}

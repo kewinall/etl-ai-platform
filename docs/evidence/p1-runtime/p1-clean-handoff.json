@@ -1,0 +1,42 @@
+{
+  "commit": "da3d222e9773b8e3b00424eadbef00d600af17de",
+  "empty_business_tables": true,
+  "smoke": {
+    "anonymous_api": 401,
+    "commit": "da3d222e9773b8e3b00424eadbef00d600af17de",
+    "observed_at": "2026-10-28T17:08:44.534386+00:00",
+    "readiness": {
+      "release_commit": "da3d222e9773b8e3b00424eadbef00d600af17de",
+      "schema_files": 6,
+      "status": "ready"
+    },
+    "services": [
+      {
+        "container": "4cfaca4eb29044743f1bfea2b8a7c1adffd764313c8462dab1ce9454f68eec0f",
+        "image": "sha256:6fedcf3f642d16df156f3fac8db039efe6a7894a3edcb11d71b0b011b7751e12",
+        "service": "db"
+      },
+      {
+        "container": "b81bf3eb8960012c2d1cda9376cf0e2c7d6d2be470cc52ce0f6452e269cfa2bc",
+        "image": "sha256:aa9e04e9bd9340749235cf34b69aed4172d221933bd715950a550dc1a0b2b0e1",
+        "service": "api"
+      },
+      {
+        "container": "94d996edec0e5f0329d6ae24d2c22cbe2ab7b14ee617a0ee9fe706b31d90f774",
+        "image": "sha256:aa9e04e9bd9340749235cf34b69aed4172d221933bd715950a550dc1a0b2b0e1",
+        "service": "outbox"
+      },
+      {
+        "container": "c69c80a26531c9cc2e122bbd5a28fc26f375323fd0d1c9285f0d4c666ab67fac",
+        "image": "sha256:2a5dc2a57b37917b3d59f54d1d33d171fe99ef6f75d2a0cef49442af7a91b2e3",
+        "service": "web"
+      }
+    ],
+    "status": "PASS"
+  },
+  "status": "PASS",
+  "volumes": {
+    "artifacts": "etl-ai-trial-artifacts-restore-eb82666faec64a36963b47183de9a878",
+    "pgdata": "etl-ai-trial-pgdata-restore-eb82666faec64a36963b47183de9a878"
+  }
+}

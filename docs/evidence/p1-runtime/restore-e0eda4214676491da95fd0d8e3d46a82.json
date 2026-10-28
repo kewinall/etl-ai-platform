@@ -1,0 +1,151 @@
+{
+  "backup_id": "071f56e4e7eb4735be767ea60d062efd",
+  "database": {
+    "artifacts": [
+      {
+        "bytes": 87,
+        "id": "cb2e4d46-030e-4c8c-8071-864e94046687",
+        "project_id": "c3f02c85-adbd-4934-b21b-b535f99fef57",
+        "sha256": "5df42f1d4cc8af385a75362f4349812f3ecec5cbd0d592f3b24cf089144d6612"
+      }
+    ],
+    "schema": {
+      "001_foundation.sql": "e7ddc957ba486078457aff829c40d3ac30b7d391a4f84c665e66f2444174d5a5",
+      "002_identity.sql": "3ca6bfc17b7a98ac05cd41a729f5d53c3ae3fa2c37a086493bb68392b46f853e",
+      "003_revision_events.sql": "7a8c87ff022d4f35e47602856d8ce6a8a141bf539083247ffc4c5b6048196ebd",
+      "004_queue.sql": "ebbe9bd730b5b2c6f9f6a7f4ba44b78c823cc4d1c2448db5bc6017936cfe35f6",
+      "005_reviews.sql": "7d9226441b4f8c4d9f01862d71407a6f61f685eaf40ffb3e0784ea5a9147f9d6",
+      "006_work_items.sql": "737e2d165f26655825674ec3bd6c19e7fbbdad75a0ae9942f7420e9a61655107"
+    },
+    "sequences": {
+      "queue_tasks_sequence_seq": {
+        "is_called": false,
+        "last_value": 1
+      }
+    },
+    "tables": {
+      "approval_invalidations": {
+        "rows": 1,
+        "sha256": "fb67abad0fcf4b2c90df655afb6a85d226cf8dd42e77734a7351b1fafa7a3c28"
+      },
+      "approvals": {
+        "rows": 1,
+        "sha256": "4695c9911d9e10b41ae5d2251902b98f9025a17907e457df44e6b52f0d8b8fef"
+      },
+      "artifacts": {
+        "rows": 1,
+        "sha256": "fa861387ab026d09a49831116b3062c04088d5292440d8fb6e800603b3051b37"
+      },
+      "audit_events": {
+        "rows": 14,
+        "sha256": "5b7972f26c4c986f24330ff2cd018d026818d2ac403e1035969a87cb9e25fa71"
+      },
+      "control_commands": {
+        "rows": 7,
+        "sha256": "299fc92425278c474ce65183268902900199f64423a9d30cbf832d8c7917ffea"
+      },
+      "controlled_results": {
+        "rows": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "drafts": {
+        "rows": 2,
+        "sha256": "6bfc47004e849c617dfff3018e6fd19ff6ab56b4123a2ac0901554c6b27c72ae"
+      },
+      "environment_grants": {
+        "rows": 1,
+        "sha256": "82606bf445236ae860b724118b212d0b0f096f823e28a726f5589d671484f3fd"
+      },
+      "environments": {
+        "rows": 1,
+        "sha256": "4bcda9e2f01f4a094f024671f5f6c33ec3c9cd0886e228c68306c13ddd2c3139"
+      },
+      "idempotency_results": {
+        "rows": 6,
+        "sha256": "f945522aea8929d757d8f749fae5534960345bfea0ec2ba5c230919e8b7eacf0"
+      },
+      "identity_audit": {
+        "rows": 7,
+        "sha256": "e011bafc2799196fde5c04954d3bf3fcb412ccbe4f110e037b320dc2d8f5cb84"
+      },
+      "identity_tokens": {
+        "rows": 1,
+        "sha256": "128a245d449a3f60dd14950a67541cc51c0921fb355420c1b4fc6eae7a637b3c"
+      },
+      "jobs": {
+        "rows": 1,
+        "sha256": "da18cf79635c6a810993935d688aa15a2fbbf4a379e935b8fc4f6375aaf9ee76"
+      },
+      "login_limits": {
+        "rows": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "memberships": {
+        "rows": 1,
+        "sha256": "2e5d433a013dd5396741132f5c8c6a56ae9ee1e74adb009b8beeecb5295d7c0d"
+      },
+      "notification_reads": {
+        "rows": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "notifications": {
+        "rows": 14,
+        "sha256": "6bbf1307be93d67af64dd272601b6b52cd92356d560959769689241dfebc2601"
+      },
+      "outbox": {
+        "rows": 14,
+        "sha256": "935ddddb1cff3389781951de6b981ef75b99598db7a96d059004ea41d1e9f73e"
+      },
+      "project_queue_limits": {
+        "rows": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "projects": {
+        "rows": 1,
+        "sha256": "be5af073c2eaa344f103f0fb012186e05ead9322e02f4bdb138fa69f5e60d3f6"
+      },
+      "queue_control": {
+        "rows": 1,
+        "sha256": "9cca3f13d38ef55d8a483a662862dee157fff52262bdda28c269af2f5dc6cb85"
+      },
+      "queue_tasks": {
+        "rows": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "review_items": {
+        "rows": 1,
+        "sha256": "306f361db06236ba619f531e45e8c068525a0fe625fec1f3e21bf8afb46ce900"
+      },
+      "review_returns": {
+        "rows": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "revisions": {
+        "rows": 2,
+        "sha256": "d0b0e8266c0a141c0ee476694e5284cb22d1e97adf6d57fe4c9b549a8a8469f0"
+      },
+      "schema_migrations": {
+        "rows": 6,
+        "sha256": "93dc3d0d9f4180d59f40bf9e4f6cf57c409a3f0e5b86d0d78d74bf85f22937ea"
+      },
+      "sessions": {
+        "rows": 2,
+        "sha256": "80435b835c451c796ea17234d3428925fd01515c15f686945787eab6b1c3d5b9"
+      },
+      "users": {
+        "rows": 1,
+        "sha256": "d7df9fb15c0c7c352ece7472d7820ad186925608c4a3f6498a5ed1af8c8169df"
+      },
+      "work_items": {
+        "rows": 1,
+        "sha256": "5638708bbe04b7432906ade103ab9de4d289233b816b14aec3ba3796fe4e3280"
+      }
+    }
+  },
+  "observed_at": "2026-10-28T17:07:22.853946+00:00",
+  "status": "PASS",
+  "volumes": {
+    "artifacts": "etl-ai-trial-artifacts-restore-e0eda4214676491da95fd0d8e3d46a82",
+    "pgdata": "etl-ai-trial-pgdata-restore-e0eda4214676491da95fd0d8e3d46a82"
+  }
+}

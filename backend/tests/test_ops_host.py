@@ -83,3 +83,44 @@ def test_bootstrap_stream_is_private_before_token_copy(tmp_path,monkeypatch,caps
     assert 'test-only' not in capsys.readouterr().out
     with pytest.raises(RuntimeError,match='already exists'):
         ops.bootstrap({})
+
+
+@pytest.mark.parametrize('compatible',[True,False])
+def test_rollback_policy_preserves_scene_and_uses_verified_isolated_restore(tmp_path,monkeypatch,compatible):
+    """Exercise rollback selection with injected Docker boundary; real restore
+    bytes/DB equality is independently checked by the maintenance drill."""
+    source={'id':'new','release':{'schema':{'001':'a','002':'b'}},'volumes':{'pgdata':'failed-db','artifacts':'failed-blobs'},'secret_dir':'private'}
+    previous={'id':'old','release':{'schema':source['release']['schema'] if compatible else {'001':'a'}},
+              'backup_record':str(tmp_path/'verified.json')}
+    ops.private_json(tmp_path/'previous.json',previous)
+    ops.private_json(tmp_path/'verified.json',{'status':'COMPLETE','snapshot':'verified'})
+    calls=[]
+    monkeypatch.setattr(recovery,'STATE',tmp_path)
+    monkeypatch.setattr(recovery,'current',lambda:source)
+    monkeypatch.setattr(recovery,'resource_gate',lambda _:None)
+    monkeypatch.setattr(recovery,'stop_dispatch',lambda r:calls.append(('pause',r['id'])))
+    monkeypatch.setattr(recovery,'app_command',lambda *args:{'schema':source['release']['schema']})
+    def backup(record,*,resume):
+        assert record==source and resume is False
+        calls.append(('checkpoint',record['id']))
+        return tmp_path/'checkpoint.json'
+    monkeypatch.setattr(recovery,'backup_verify',backup)
+    def restore(verified):
+        assert verified['status']=='COMPLETE'
+        calls.append(('restore','verified'))
+        return {'id':'restored','release':previous['release'],'volumes':{'pgdata':'new-db','artifacts':'new-blobs'}}
+    monkeypatch.setattr(recovery,'restore_verified',restore)
+    monkeypatch.setattr(recovery,'make_record',lambda release,volumes,secret_dir:{'id':'compatible','release':release,'volumes':volumes})
+    monkeypatch.setattr(recovery,'compose',lambda record,*args:calls.append(('compose',args)))
+    monkeypatch.setattr(recovery,'start',lambda r:calls.append(('start',r['id'])))
+    monkeypatch.setattr(recovery,'smoke',lambda r:calls.append(('smoke',r['id'])))
+    recovery.rollback()
+    result=ops.load(tmp_path/'current.json')
+    assert ops.load(tmp_path/'previous.json')==source
+    assert (result['volumes']==source['volumes']) is compatible
+    assert calls[:2]==[('pause','new'),('checkpoint','new')]
+    assert ('restore','verified') in calls if not compatible else ('restore','verified') not in calls
+    assert ('compose',('stop','web','api','outbox','db')) in calls
+    evidence=ops.load(next((tmp_path/'evidence').glob('rollback-*.json')))
+    assert evidence['automatic_replay'] is False and evidence['dispatch']=='paused'
+    assert not (tmp_path/'pending.json').exists()
