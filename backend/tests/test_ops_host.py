@@ -66,3 +66,20 @@ def test_bundle_requires_exact_regular_members(tmp_path):
         item = tarfile.TarInfo('extra'); archive.addfile(item,io.BytesIO())
     with pytest.raises(RuntimeError):
         recovery.validate_bundle(path)
+
+
+def test_bootstrap_stream_is_private_before_token_copy(tmp_path,monkeypatch,capsys):
+    (tmp_path/'.secrets').mkdir(mode=0o700)
+    monkeypatch.setattr(ops,'ROOT',tmp_path)
+    monkeypatch.setattr(ops,'compose',lambda *args:'synthetic-api')
+    destination=tmp_path/'.secrets'/'first-admin-activation.txt'
+    def stream(args,**kwargs):
+        assert args[:3]==['docker','exec','synthetic-api']
+        assert destination.stat().st_mode & 0o777==0o600
+        kwargs['stdout'].write(b'http://synthetic/#activate=test-only')
+    monkeypatch.setattr(ops,'run',stream)
+    ops.bootstrap({})
+    assert destination.read_bytes()==b'http://synthetic/#activate=test-only'
+    assert 'test-only' not in capsys.readouterr().out
+    with pytest.raises(RuntimeError,match='already exists'):
+        ops.bootstrap({})

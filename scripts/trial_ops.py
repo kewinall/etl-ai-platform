@@ -289,8 +289,12 @@ def bootstrap(record):
     temporary = '/tmp/first-admin-'+uuid4().hex+'.txt'
     compose(record,'exec','-T','api','python','-m','app.bootstrap','--output',temporary)
     container = compose(record,'ps','-q','api')
-    run(['docker','cp',f'{container}:{temporary}',str(destination)])
-    os.chmod(destination,0o600)
+    # Docker's archive/cp endpoint may not see files in a container tmpfs.
+    # Stream exec stdout directly into an already-private file, never logs.
+    fd = os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    with os.fdopen(fd,'wb') as output:
+        run(['docker','exec',container,'cat',temporary],stdout=output)
+        output.flush(); os.fsync(output.fileno())
     compose(record,'exec','-T','api','python','-c','from pathlib import Path; import sys; Path(sys.argv[1]).unlink()',temporary)
     print(f'first-admin activation URL saved privately: {destination}')
 
