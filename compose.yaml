@@ -33,10 +33,13 @@ services:
         condition: service_healthy
     environment:
       ETL_AI_MODE: trial_http
+      ETL_AI_ORIGIN: http://192.168.88.150:18443
+      ETL_AI_IDENTITY_KEY_FILE: /run/secrets/identity_key
       ETL_AI_DATABASE_HOST: db
       ETL_AI_DATABASE_PASSWORD_FILE: /run/secrets/db_password
     secrets:
       - db_password
+      - identity_key
     volumes:
       - artifacts:/var/lib/etl-ai/artifacts
     networks: [internal]
@@ -64,6 +67,8 @@ services:
       - /var/run:rw,nosuid,nodev,size=4m
 
 secrets:
+  identity_key:
+    file: ./.secrets/identity_key
   db_password:
     file: ./.secrets/db_password
 

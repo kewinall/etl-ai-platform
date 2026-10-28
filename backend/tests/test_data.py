@@ -21,7 +21,7 @@ def fixture():
     migrate()
     p, other, user = uuid4(), uuid4(), uuid4()
     with connect() as c:
-        c.execute("INSERT INTO users(id,person_id,username,is_admin) VALUES (%s,%s,%s,true)",
+        c.execute("INSERT INTO users(id,person_id,username,is_admin,eligible_roles) VALUES (%s,%s,%s,true,ARRAY['editor'])",
                   (user, uuid4(), str(user)))
         c.execute("INSERT INTO projects(id,name) VALUES (%s,'A'),(%s,'B')", (p, other))
         c.execute("INSERT INTO memberships VALUES (%s,%s,ARRAY['editor'])", (p, user))
@@ -44,7 +44,8 @@ def revision(client, p, j, spec=None, etag='"0"', key=None):
                        headers={"If-Match": etag, "Idempotency-Key": key or str(uuid4())})
 
 
-def test_auth_default_closed():
+def test_auth_default_closed(monkeypatch):
+    monkeypatch.setenv("ETL_AI_MODE", "trial_http")
     app.dependency_overrides.clear()
     r = TestClient(app).get("/api/projects")
     assert r.status_code == 401
@@ -145,11 +146,12 @@ def test_canonical_decimal_and_migration_checksum(fixture):
         digest({"a": 1.2})
     migrate()  # idempotent reapply
     with connect() as c:
-        old = c.execute("SELECT digest FROM schema_migrations LIMIT 1").fetchone()['digest']
+        old = c.execute("SELECT name,digest FROM schema_migrations").fetchall()
         c.execute("UPDATE schema_migrations SET digest='tampered'")
     try:
         with pytest.raises(RuntimeError, match='checksum mismatch'):
             migrate()
     finally:
         with connect() as c:
-            c.execute("UPDATE schema_migrations SET digest=%s", (old,))
+            for row in old:
+                c.execute("UPDATE schema_migrations SET digest=%s WHERE name=%s", (row['digest'], row['name']))

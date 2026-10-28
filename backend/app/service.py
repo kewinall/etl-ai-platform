@@ -97,3 +97,40 @@ def create_artifact(conn, actor, project_id, revision_id, filename, body):
         (artifact_id, project_id, revision_id, filename, hashlib.sha256(raw).hexdigest(),
          len(raw), actor.id)).fetchone()
     return row, 201
+
+
+def control_command(actor, key, payload, check, action):
+    """Idempotent management mutations; validate current authority before replay."""
+    if not key or not 1 <= len(key) <= 128:
+        raise DomainError(422, 'IDEMPOTENCY_KEY_REQUIRED', '請提供1–128字元的冪等鍵。')
+    fingerprint = digest(payload)
+    with connect() as conn:
+        conn.execute('SELECT pg_advisory_xact_lock(59004002)')
+        check(conn)
+        conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,3))', (f'{actor.id}:{key}',))
+        old = conn.execute('SELECT * FROM control_commands WHERE actor_id=%s AND key=%s',
+                           (actor.id,key)).fetchone()
+        if old:
+            if old['digest'] != fingerprint:
+                raise DomainError(409, 'IDEMPOTENCY_MISMATCH', '相同冪等鍵的內容不一致。')
+            return old['response']
+        value = jsonable_encoder(action(conn))
+        conn.execute('INSERT INTO control_commands(actor_id,key,digest,response) VALUES (%s,%s,%s,%s)',
+                     (actor.id,key,fingerprint,Jsonb(value)))
+        return value
+
+
+def credential_command(actor, key, payload, action, token_field):
+    # Persist nonce and token digest only. Reconstruct an authorized replay with
+    # a separate file-backed HMAC key, never store a raw credential in the ledger.
+    from app.access import require_admin
+    from app.identity import derived_token
+
+    def create(conn):
+        nonce = str(uuid4())
+        value = action(conn, derived_token(nonce))
+        return {**value, "_token_nonce": nonce}
+    value = control_command(actor,key,payload,lambda c: require_admin(c,actor),create)
+    value = dict(value)
+    raw = derived_token(value.pop('_token_nonce'))
+    return {**value, token_field: raw}

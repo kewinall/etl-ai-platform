@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 
 from app import service
 from app.access import Actor, authorize, current_actor
+from app.auth_api import router as auth_router
 from app.contracts import DomainError, domain_error
 from app.db import connect
 from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, RevisionView
@@ -19,6 +20,7 @@ app = FastAPI(title="ETL AI Platform", version="0.1.0", responses={
     status: {"model": ErrorEnvelope} for status in (401, 403, 404, 409, 422, 428, 429)
 })
 app.add_exception_handler(DomainError, domain_error)
+app.include_router(auth_router)
 Identity = Annotated[Actor, Depends(current_actor)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key")]
 
@@ -77,7 +79,7 @@ def liveness() -> dict[str, str]:
 def projects(actor: Identity):
     with connect() as conn:
         return conn.execute("""SELECT p.* FROM projects p JOIN memberships m ON p.id=m.project_id
-            JOIN users u ON u.id=m.user_id WHERE u.id=%s AND u.active ORDER BY p.name LIMIT 100""",
+            JOIN users u ON u.id=m.user_id WHERE u.id=%s AND u.active AND m.roles && u.eligible_roles ORDER BY p.name LIMIT 100""",
             (actor.id,)).fetchall()
 
 
