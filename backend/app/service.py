@@ -80,6 +80,9 @@ def save_revision(conn, actor, project_id, job_id, etag, spec):
          actor.id)).fetchone()
     conn.execute("UPDATE jobs SET head_revision_id=%s,version=version+1 WHERE id=%s",
                  (revision_id, job_id))
+    from app.reviews import invalidate_revision
+    previous = conn.execute('SELECT spec FROM revisions WHERE id=%s',(row['head_revision_id'],)).fetchone()
+    invalidate_revision(conn,actor,project_id,job_id,revision_id,previous['spec'] if previous else {},spec)
     emit(conn,actor.id,project_id,'revision_saved',revision_id,
          {'job_id':str(job_id),'revision_id':str(revision_id),'number':revision['number'],'digest':fingerprint})
     return revision, 201

@@ -15,6 +15,8 @@ from app.auth_api import router as auth_router
 from app.contracts import DomainError, domain_error
 from app.db import connect
 from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, RevisionView
+from app.queue_api import router as queue_router
+from app.review_api import router as review_router
 from app.revision_api import router as revision_router
 
 app = FastAPI(title="ETL AI Platform", version="0.1.0", responses={
@@ -23,6 +25,8 @@ app = FastAPI(title="ETL AI Platform", version="0.1.0", responses={
 app.add_exception_handler(DomainError, domain_error)
 app.include_router(auth_router)
 app.include_router(revision_router)
+app.include_router(queue_router)
+app.include_router(review_router)
 Identity = Annotated[Actor, Depends(current_actor)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key")]
 

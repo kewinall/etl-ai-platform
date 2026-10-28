@@ -1,0 +1,121 @@
+"""Durable controlled-test queue. No model, subprocess or ETL execution authority."""
+import secrets
+from uuid import uuid4
+
+from psycopg.types.json import Jsonb
+
+from app.access import Actor, authorize_environment
+from app.contracts import DomainError
+from app.db import connect
+from app.events import emit
+from app.identity import token_digest
+from app.service import job
+
+
+def lock_control(conn):
+    return conn.execute('SELECT * FROM queue_control WHERE singleton FOR UPDATE').fetchone()
+
+
+def enqueue(conn, actor, project_id, job_id, revision_id, environment_id, kind, purpose):
+    # Lock order is control -> job, shared by dispatch and command mutations.
+    lock_control(conn)
+    authorize_environment(conn, actor, project_id, environment_id, 'execute')
+    current = job(conn, project_id, job_id, lock=True)
+    if current['head_revision_id'] != revision_id:
+        raise DomainError(409, 'STALE_REVISION', '只能排入目前修訂。')
+    if purpose != 'CONTROLLED_TEST':
+        raise DomainError(409, 'CAPABILITY_NOT_READY', 'P1 僅開放受控佇列測試；AI 與 Hop 尚未就緒。')
+    conn.execute('INSERT INTO project_queue_limits(project_id) VALUES (%s) ON CONFLICT DO NOTHING', (project_id,))
+    limit = conn.execute('SELECT max_pending FROM project_queue_limits WHERE project_id=%s', (project_id,)).fetchone()['max_pending']
+    count = conn.execute("SELECT count(*) n FROM queue_tasks WHERE project_id=%s AND status IN ('QUEUED','RUNNING','UNKNOWN')", (project_id,)).fetchone()['n']
+    if count >= limit:
+        raise DomainError(429, 'PROJECT_QUEUE_FULL', '此專案已達佇列配額。')
+    row = conn.execute('''INSERT INTO queue_tasks(id,project_id,job_id,revision_id,environment_id,created_by,kind,purpose)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+        (uuid4(),project_id,job_id,revision_id,environment_id,actor.id,kind,purpose)).fetchone()
+    emit(conn,actor.id,project_id,'queue_enqueued',row['id'],{'kind':kind,'purpose':purpose})
+    return public_task(row)
+
+
+def public_task(row):
+    return {key:value for key,value in row.items() if key not in {'lease_digest','worker_id'}}
+
+
+def expire(conn):
+    # Suspect work retains its global slot. Never automatically requeue it.
+    rows = conn.execute("""UPDATE queue_tasks SET status='UNKNOWN'
+        WHERE status='RUNNING' AND heartbeat_at<=now()-interval '60 seconds' RETURNING *""").fetchall()
+    for row in rows:
+        emit(conn,row['created_by'],row['project_id'],'queue_unknown',row['id'],{'epoch':row['epoch']})
+
+
+def claim(kind, worker_id):
+    if kind not in {'AI','HOP'}:
+        raise ValueError('unsupported queue kind')
+    with connect() as conn:
+        control = lock_control(conn)
+        expire(conn)
+        if control['paused'] or conn.execute("SELECT 1 FROM queue_tasks WHERE kind=%s AND status IN ('RUNNING','UNKNOWN')", (kind,)).fetchone():
+            return None
+        # A bounded queue and control lock make eligibility/FIFO deterministic.
+        rows = conn.execute('''SELECT t.* FROM queue_tasks t JOIN project_queue_limits q ON q.project_id=t.project_id
+            WHERE t.kind=%s AND t.status='QUEUED' ORDER BY q.last_dispatch,t.sequence
+            FOR UPDATE OF t SKIP LOCKED''', (kind,)).fetchall()
+        for row in rows:
+            try:
+                authorize_environment(conn,Actor(row['created_by']),row['project_id'],row['environment_id'],'execute')
+                current = job(conn,row['project_id'],row['job_id'],lock=True)
+                if current['head_revision_id'] != row['revision_id']:
+                    raise DomainError(409,'STALE_REVISION','排隊修訂已過期。')
+            except DomainError as error:
+                conn.execute("UPDATE queue_tasks SET status='CANCELLED',finished_at=now(),reconciliation=%s WHERE id=%s", (error.code,row['id']))
+                emit(conn,row['created_by'],row['project_id'],'queue_cancelled',row['id'],{'reason':error.code})
+                continue
+            raw = secrets.token_urlsafe(32)
+            claimed = conn.execute("""UPDATE queue_tasks SET status='RUNNING',epoch=epoch+1,worker_id=%s,
+                lease_digest=%s,heartbeat_at=now(),started_at=now() WHERE id=%s RETURNING *""",
+                (worker_id,token_digest(raw),row['id'])).fetchone()
+            sequence = conn.execute('UPDATE queue_control SET dispatch_sequence=dispatch_sequence+1 RETURNING dispatch_sequence').fetchone()['dispatch_sequence']
+            conn.execute('UPDATE project_queue_limits SET last_dispatch=%s WHERE project_id=%s',(sequence,row['project_id']))
+            emit(conn,row['created_by'],row['project_id'],'queue_started',row['id'],{'epoch':claimed['epoch'],'kind':kind})
+            return {**public_task(claimed),'worker_id':worker_id,'lease_token':raw}
+    return None
+
+
+def worker_update(task_id, worker_id, epoch, lease_token, finish=False):
+    stale = False
+    with connect() as conn:
+        lock_control(conn)
+        expire(conn)
+        row = conn.execute('SELECT * FROM queue_tasks WHERE id=%s FOR UPDATE',(task_id,)).fetchone()
+        if not row or row['status'] != 'RUNNING' or row['worker_id'] != worker_id or row['epoch'] != epoch or not secrets.compare_digest(row['lease_digest'],token_digest(lease_token)):
+            stale = True
+        elif finish:
+            # Only this fixed synthetic result is executable in P1. Result and
+            # terminal state commit together, fenced by epoch/token/status.
+            result = {'controlled_test':True,'external_writes':False,'revision_id':str(row['revision_id'])}
+            conn.execute('INSERT INTO controlled_results(task_id,epoch,result) VALUES (%s,%s,%s)',(task_id,epoch,Jsonb(result)))
+            conn.execute("UPDATE queue_tasks SET status='SUCCEEDED',finished_at=now(),lease_digest=NULL WHERE id=%s",(task_id,))
+            emit(conn,row['created_by'],row['project_id'],'queue_test_completed',task_id,result)
+        else:
+            conn.execute('UPDATE queue_tasks SET heartbeat_at=now() WHERE id=%s',(task_id,))
+    # Commit UNKNOWN before returning stale-worker rejection.
+    if stale:
+        raise DomainError(409,'WORKER_FENCED','工作已失聯或 lease 不符，拒絕回報。')
+
+
+def reconcile_test(conn, actor, project_id, task_id, reason):
+    lock_control(conn)
+    row = conn.execute('SELECT * FROM queue_tasks WHERE project_id=%s AND id=%s FOR UPDATE',(project_id,task_id)).fetchone()
+    if not row:
+        raise DomainError(404,'TASK_NOT_FOUND','找不到工作。')
+    authorize_environment(conn,actor,project_id,row['environment_id'],'execute')
+    if row['status'] != 'UNKNOWN' or row['purpose'] != 'CONTROLLED_TEST':
+        raise DomainError(409,'RECONCILIATION_DENIED','只可核對失聯的受控測試工作。')
+    # P1 worker can only write controlled_results in worker_update's locked
+    # transaction. Fencing under the same lock proves no later write can win.
+    if conn.execute('SELECT 1 FROM controlled_results WHERE task_id=%s',(task_id,)).fetchone():
+        raise DomainError(409,'RESULT_REQUIRES_INVESTIGATION','已有結果，需保留現場調查。')
+    conn.execute("UPDATE queue_tasks SET status='FAILED',epoch=epoch+1,lease_digest=NULL,finished_at=now(),reconciliation=%s WHERE id=%s",(reason,task_id))
+    emit(conn,actor.id,project_id,'queue_test_reconciled',task_id,{'reason':reason,'result_absent':True,'fenced':True},recipients=[actor.id,row['created_by']])
+    return {'status':'FAILED','automatic_replay':False}

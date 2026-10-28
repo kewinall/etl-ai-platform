@@ -1,0 +1,107 @@
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header
+from pydantic import BaseModel, Field, field_validator
+
+from app import reviews, service
+from app.access import Actor, authorize, current_actor
+from app.db import connect
+
+router = APIRouter(prefix='/api/projects/{project_id}')
+Identity = Annotated[Actor,Depends(current_actor)]
+Key = Annotated[str | None,Header(alias='Idempotency-Key')]
+ETag = Annotated[str | None,Header(alias='If-Match')]
+
+
+class EvidenceInput(BaseModel):
+    artifact_id: UUID
+    kind: Literal['requirements','design','test_plan','verified_run','quality','fixed_release']
+
+
+class SubmitInput(BaseModel):
+    revision_id: UUID
+    environment_id: UUID
+    stage: int = Field(ge=2,le=7)
+    evidence: list[EvidenceInput] = Field(max_length=20)
+    reviewer_id: UUID
+    due_at: datetime | None = None
+
+
+class DecisionInput(BaseModel):
+    fingerprint: str = Field(pattern='^[0-9a-f]{64}$')
+
+
+class ReassignInput(BaseModel):
+    reviewer_id: UUID
+    reason: str = Field(min_length=1,max_length=2000,pattern=r'\S')
+
+
+class ReturnInput(DecisionInput):
+    reason: str = Field(min_length=1,max_length=2000)
+    items: list[str] = Field(min_length=1,max_length=50)
+    assignee_id: UUID
+    due_at: datetime | None = None
+
+    @field_validator('reason','items')
+    @classmethod
+    def nonblank(cls,value):
+        values = value if isinstance(value,list) else [value]
+        if any(not item.strip() or len(item)>2000 for item in values):
+            raise ValueError('reason/items must be nonblank and bounded')
+        return value
+
+
+@router.post('/jobs/{job_id}/reviews',status_code=201)
+def submit(project_id: UUID, job_id: UUID, data: SubmitInput, actor: Identity, key: Key=None):
+    return service.control_command(actor,key,{'operation':'submit_review','project_id':str(project_id),'job_id':str(job_id),**data.model_dump(mode='json')},
+        lambda c: authorize(c,actor,project_id,write=True),
+        lambda c: reviews.submit(c,actor,project_id,job_id,data.revision_id,data.environment_id,data.stage,
+                                 [e.model_dump() for e in data.evidence],data.reviewer_id,data.due_at))
+
+
+@router.get('/reviews')
+def review_list(project_id: UUID, actor: Identity):
+    with connect() as conn:
+        authorize(conn,actor,project_id)
+        return conn.execute('''SELECT r.*,a.id approval_id,i.reason invalidation_reason,t.reason return_reason,
+            t.items return_items,t.assignee_id return_assignee_id,t.due_at return_due_at
+            FROM review_items r LEFT JOIN approvals a ON a.review_id=r.id
+            LEFT JOIN approval_invalidations i ON i.approval_id=a.id LEFT JOIN review_returns t ON t.review_id=r.id
+            WHERE r.project_id=%s ORDER BY r.created_at DESC,r.id LIMIT 100''',(project_id,)).fetchall()
+
+
+@router.get('/jobs/{job_id}/stages')
+def stages(project_id: UUID, job_id: UUID, actor: Identity):
+    with connect() as conn:
+        authorize(conn,actor,project_id)
+        current = service.job(conn,project_id,job_id)
+        rows = conn.execute('SELECT * FROM review_items WHERE project_id=%s AND job_id=%s ORDER BY created_at DESC',
+                            (project_id,job_id)).fetchall()
+        return {'revision_id':current['head_revision_id'],'stages':[
+            {'stage':f'S{stage}','name':name,'ready':stage<3,
+             'blocking_reason':'CAPABILITY_NOT_READY' if stage>=3 else None,
+             'reviews':[r for r in rows if r['stage']==stage and r['revision_id']==current['head_revision_id']]}
+            for stage,(name,_) in reviews.STAGES.items()]}
+
+
+@router.post('/reviews/{review_id}/approve')
+def approve(project_id: UUID, review_id: UUID, data: DecisionInput, actor: Identity, key: Key=None, etag: ETag=None):
+    return service.control_command(actor,key,{'operation':'approve','project_id':str(project_id),'review_id':str(review_id),'etag':etag,**data.model_dump()},
+        lambda c: reviews.review_access(c,actor,project_id,review_id),
+        lambda c: reviews.approve(c,actor,project_id,review_id,etag,data.fingerprint))
+
+
+@router.post('/reviews/{review_id}/return')
+def return_review(project_id: UUID, review_id: UUID, data: ReturnInput, actor: Identity, key: Key=None, etag: ETag=None):
+    return service.control_command(actor,key,{'operation':'return','project_id':str(project_id),'review_id':str(review_id),'etag':etag,**data.model_dump(mode='json')},
+        lambda c: reviews.review_access(c,actor,project_id,review_id),
+        lambda c: reviews.return_review(c,actor,project_id,review_id,etag,data.fingerprint,data.reason,data.items,data.assignee_id,data.due_at))
+
+
+@router.post('/reviews/{review_id}/reassign')
+def reassign(project_id: UUID, review_id: UUID, data: ReassignInput, actor: Identity, key: Key=None, etag: ETag=None):
+    return service.control_command(actor,key,{'operation':'reassign_review','project_id':str(project_id),'review_id':str(review_id),'etag':etag,**data.model_dump(mode='json')},
+        lambda c: authorize(c,actor,project_id,roles={'project_admin'}),
+        lambda c: reviews.reassign(c,actor,project_id,review_id,etag,data.reviewer_id,data.reason))
