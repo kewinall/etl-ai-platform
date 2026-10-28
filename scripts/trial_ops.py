@@ -192,7 +192,7 @@ def current():
 def wait_db(record):
     for _ in range(40):
         try:
-            compose(record,'exec','-T','db','pg_isready','-U','etl_ai','-d','etl_ai')
+            compose(record,'exec','-T','db','pg_isready','-h','127.0.0.1','-U','etl_ai','-d','etl_ai')
             return
         except subprocess.CalledProcessError:
             time.sleep(1)

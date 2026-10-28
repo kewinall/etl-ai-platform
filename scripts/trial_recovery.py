@@ -135,7 +135,7 @@ def restore_verified(backup):
     try:
         for _ in range(40):
             try:
-                run(['docker','exec',container,'pg_isready','-U','etl_ai','-d','etl_ai'])
+                run(['docker','exec',container,'pg_isready','-h','127.0.0.1','-U','etl_ai','-d','etl_ai'])
                 break
             except subprocess.CalledProcessError:
                 time.sleep(1)
