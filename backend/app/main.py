@@ -18,6 +18,7 @@ from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, Revisi
 from app.queue_api import router as queue_router
 from app.review_api import router as review_router
 from app.revision_api import router as revision_router
+from app.todos import router as todo_router
 
 app = FastAPI(title="ETL AI Platform", version="0.1.0", responses={
     status: {"model": ErrorEnvelope} for status in (401, 403, 404, 409, 422, 428, 429)
@@ -27,6 +28,7 @@ app.include_router(auth_router)
 app.include_router(revision_router)
 app.include_router(queue_router)
 app.include_router(review_router)
+app.include_router(todo_router)
 Identity = Annotated[Actor, Depends(current_actor)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key")]
 
@@ -138,6 +140,14 @@ def artifact(project_id: UUID, data: ArtifactInput, actor: Identity, key: Key = 
         {"operation": "create_artifact", **data.model_dump(mode="json")},
         lambda conn: service.create_artifact(conn, actor, project_id,
             data.revision_id, data.filename, data.content)))
+
+
+@app.get('/api/projects/{project_id}/artifacts', response_model=list[ArtifactView])
+def artifacts(project_id: UUID, revision_id: UUID, actor: Identity):
+    with connect() as conn:
+        authorize(conn,actor,project_id)
+        return conn.execute('SELECT * FROM artifacts WHERE project_id=%s AND revision_id=%s ORDER BY created_at DESC LIMIT 100',
+                            (project_id,revision_id)).fetchall()
 
 
 @app.get("/api/projects/{project_id}/artifacts/{artifact_id}/download")

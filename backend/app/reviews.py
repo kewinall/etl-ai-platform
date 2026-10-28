@@ -94,6 +94,11 @@ def submit(conn, actor, project_id, job_id, revision_id, environment_id, stage, 
     row = conn.execute('''INSERT INTO review_items(id,project_id,job_id,revision_id,environment_id,mode,stage,
         snapshot,fingerprint,submitted_by,assigned_to,due_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
         (uuid4(),project_id,job_id,revision_id,environment_id,snap['mode'],stage,Jsonb(snap),digest(snap),actor.id,reviewer_id,due_at)).fetchone()
+    conn.execute('''UPDATE work_items w SET closed_at=now(),version=w.version+1 FROM review_items r
+        WHERE w.review_id=r.id AND r.job_id=%s AND r.environment_id=%s AND r.stage=%s
+        AND r.status='RETURNED' AND w.closed_at IS NULL''',(job_id,environment_id,stage))
+    conn.execute('INSERT INTO work_items(id,project_id,review_id,assigned_to,created_by,due_at) VALUES (%s,%s,%s,%s,%s,%s)',
+                 (uuid4(),project_id,row['id'],reviewer_id,actor.id,due_at))
     emit(conn,actor.id,project_id,'review_submitted',row['id'],{'stage':stage,'fingerprint':row['fingerprint']},recipients=[actor.id,reviewer_id])
     return row
 
@@ -141,6 +146,7 @@ def approve(conn,actor,project_id,review_id,etag,fingerprint):
         VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
         (uuid4(),project_id,review_id,actor.id,reviewer['person_id'],row['fingerprint'],row['mode'])).fetchone()
     conn.execute("UPDATE review_items SET status='APPROVED',version=version+1 WHERE id=%s",(review_id,))
+    conn.execute('UPDATE work_items SET closed_at=now(),version=version+1 WHERE review_id=%s',(review_id,))
     emit(conn,actor.id,project_id,'review_approved',review_id,{'approval_id':str(approval['id']),'fingerprint':row['fingerprint'],'mode':row['mode']},recipients=[actor.id,row['submitted_by']])
     return approval
 
@@ -151,6 +157,8 @@ def return_review(conn,actor,project_id,review_id,etag,fingerprint,reason,items,
     result = conn.execute('''INSERT INTO review_returns(review_id,returned_by,reason,items,assignee_id,due_at)
         VALUES (%s,%s,%s,%s,%s,%s) RETURNING *''',(review_id,actor.id,reason,items,assignee_id,due_at)).fetchone()
     conn.execute("UPDATE review_items SET status='RETURNED',version=version+1 WHERE id=%s",(review_id,))
+    conn.execute('UPDATE work_items SET assigned_to=%s,returned_by=%s,due_at=%s,version=version+1 WHERE review_id=%s',
+                 (assignee_id,actor.id,due_at,review_id))
     emit(conn,actor.id,project_id,'review_returned',review_id,{'reason':reason,'items':items,'assignee_id':str(assignee_id)},recipients=[actor.id,row['submitted_by'],assignee_id])
     return result
 
@@ -167,6 +175,7 @@ def reassign(conn,actor,project_id,review_id,etag,reviewer_id,reason):
     authorize_environment(conn,Actor(reviewer_id),project_id,row['environment_id'],'review')
     updated = conn.execute('UPDATE review_items SET assigned_to=%s,version=version+1 WHERE id=%s RETURNING *',
                            (reviewer_id,review_id)).fetchone()
+    conn.execute('UPDATE work_items SET assigned_to=%s,version=version+1 WHERE review_id=%s',(reviewer_id,review_id))
     emit(conn,actor.id,project_id,'review_reassigned',review_id,
          {'before':str(row['assigned_to']),'after':str(reviewer_id),'reason':reason},
          recipients=[row['assigned_to'],reviewer_id,row['submitted_by']])
@@ -183,6 +192,9 @@ def invalidate_revision(conn,actor,project_id,job_id,new_revision_id,old_spec,ne
         WHERE r.project_id=%s AND r.job_id=%s ON CONFLICT DO NOTHING RETURNING approval_id''',
         (new_revision_id,restart,project_id,job_id)).fetchall()
     conn.execute("UPDATE review_items SET status='SUPERSEDED',version=version+1 WHERE project_id=%s AND job_id=%s AND status='PENDING'",(project_id,job_id))
+    conn.execute('''UPDATE work_items w SET closed_at=now(),version=w.version+1 FROM review_items r
+        WHERE w.review_id=r.id AND r.project_id=%s AND r.job_id=%s AND r.status='SUPERSEDED' AND w.closed_at IS NULL''',
+        (project_id,job_id))
     if rows:
         emit(conn,actor.id,project_id,'approvals_invalidated',new_revision_id,
              {'approval_ids':[str(r['approval_id']) for r in rows],'semantic_restart_stage':restart})

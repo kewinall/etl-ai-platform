@@ -69,7 +69,7 @@ def save_revision(conn, actor, project_id, job_id, etag, spec):
     if etag is None:
         raise DomainError(428, "IF_MATCH_REQUIRED", "保存必須附帶版本。")
     if etag != f'"{row["version"]}"':
-        raise DomainError(409, "VERSION_CONFLICT", "已有較新版本，草稿尚未送出。",
+        raise DomainError(409, "VERSION_CONFLICT", "已有較新版本，本次修訂未保存。",
                           current_version=row["version"], draft=spec, job_id=str(job_id), base_version=etag)
     revision_id = uuid4()
     fingerprint = digest(spec)

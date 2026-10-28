@@ -1,0 +1,16 @@
+{
+  "status": "PASS",
+  "viewport": [
+    1280,
+    390
+  ],
+  "actual_api": true,
+  "activation": true,
+  "project_roles_environment": true,
+  "revision_evidence_trial_approval": true,
+  "todo_due": true,
+  "expired_session_buffer": true,
+  "keyboard_login_review_draft": true,
+  "two_page_conflict_buffer": true,
+  "browser_errors": []
+}

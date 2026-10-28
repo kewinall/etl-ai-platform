@@ -1,0 +1,99 @@
+import { useEffect, useState } from 'react'
+import { api, ApiError, type Context, type Environment, type Job, type Revision } from './api'
+import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
+
+export type Buffer = { text: string; version: number; dirty: boolean }
+const initialSpec = { requirements: '', sources: [{ name: '', fields: [''] }], target: '' }
+type Artifact = { id: string; filename: string; digest: string }
+type Draft = { id: string; base_version: string; spec: Record<string, unknown>; created_at: string }
+type Stage = { stage: string; name: string; ready: boolean; blocking_reason: string | null; reviews: { status: string }[] }
+
+export function Jobs({ base, context, environment, active, buffers, setBuffer }: {
+  base: string; context: Context; environment: Environment | undefined; active: boolean;
+  buffers: Record<string, Buffer>; setBuffer: (key: string, value: Buffer) => void
+}) {
+  const [jobs, setJobs] = useState<Job[]>([])
+  const [selected, setSelected] = useState('')
+  const [name, setName] = useState('')
+  const a = useAction(); const send = useCommand()
+  const editable = context.roles.some(r => ['editor', 'project_admin'].includes(r))
+  async function refresh() { setJobs(await api<Job[]>(base + '/jobs')) }
+  useEffect(() => { if (active) void a.run(refresh) }, [base, active])
+  return <><div className="page-head"><div><p className="eyebrow">DESIGN WORKSPACE</p><h1>作業與修訂</h1><p className="muted">需求、固定版本與審核證據集中管理。</p></div><button onClick={() => void a.run(refresh)} disabled={a.busy}>重新整理作業</button></div>
+    <ErrorBox error={a.error}/>
+    {editable && <form className="panel actions" onSubmit={e => { e.preventDefault(); void a.run(async () => { const job = await send<Job>(base + '/jobs', 'POST', { name }); setName(''); await refresh(); setSelected(job.id) }) }}>
+      <Field label="新增作業名稱"><input required maxLength={200} value={name} onChange={e => setName(e.target.value)}/></Field><button className="primary" disabled={a.busy}>建立作業</button>
+    </form>}
+    <div className="split"><aside className="panel"><h2>作業清單</h2><div className="stack job-list">{jobs.map(j => <button className="job-button" key={j.id} aria-pressed={selected === j.id} onClick={() => setSelected(j.id)}>{j.name}<small className="muted"> · v{j.version}</small></button>)}</div>{!jobs.length && <Empty>尚無作業。</Empty>}</aside>
+      {selected ? <Editor key={base + selected} base={base} jobId={selected} context={context} environment={environment} active={active} buffer={buffers[base + selected]} onBuffer={b => setBuffer(base + selected, b)} onSaved={refresh}/> : <Empty>選擇或建立一個作業以開始。</Empty>}
+    </div></>
+}
+
+function Editor({ base, jobId, context, environment, active, buffer, onBuffer, onSaved }: {
+  base: string; jobId: string; context: Context; environment: Environment | undefined; active: boolean;
+  buffer: Buffer | undefined; onBuffer: (b: Buffer) => void; onSaved: () => Promise<void>
+}) {
+  const path = base + '/jobs/' + jobId
+  const [job, setJob] = useState<Job | null>(null)
+  const [revisions, setRevisions] = useState<Revision[]>([])
+  const [drafts, setDrafts] = useState<Draft[]>([])
+  const [artifacts, setArtifacts] = useState<Artifact[]>([])
+  const [proof, setProof] = useState('')
+  const [artifactId, setArtifactId] = useState('')
+  const [reviewer, setReviewer] = useState('')
+  const [difference, setDifference] = useState<unknown>(null)
+  const [older, setOlder] = useState('')
+  const [stages, setStages] = useState<Stage[]>([])
+  const a = useAction(); const send = useCommand()
+  const editable = context.roles.some(r => ['editor', 'project_admin'].includes(r))
+  const body = buffer ?? { text: JSON.stringify(initialSpec, null, 2), version: 0, dirty: false }
+  async function refresh() {
+    const [current, versions, savedDrafts] = await Promise.all([api<Job>(path), api<Revision[]>(path + '/revisions'), api<Draft[]>(path + '/drafts')])
+    setJob(current); setRevisions(versions); setDrafts(savedDrafts)
+    if (!buffer) onBuffer({ text: JSON.stringify(versions[0]?.spec ?? initialSpec, null, 2), version: current.version, dirty: false })
+    setStages((await api<{ stages: Stage[] }>(path + '/stages')).stages)
+    setArtifacts(current.head_revision_id ? await api<Artifact[]>(base + '/artifacts?revision_id=' + current.head_revision_id) : [])
+  }
+  useEffect(() => { if (active) void a.run(refresh) }, [path, active])
+  const stale = job !== null && job.version !== body.version
+  function parsed() {
+    const value = JSON.parse(body.text)
+    if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('規格必須是 JSON object。')
+    return value
+  }
+  async function save() {
+    try {
+      const rev = await send<Revision>(path + '/revisions', 'POST', { spec: parsed() }, body.version)
+      onBuffer({ text: body.text, version: rev.number, dirty: false }); a.setMessage('修訂已保存。')
+      await refresh(); await onSaved()
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') {
+        await refresh(); await onSaved(); a.setMessage('伺服器已保存衝突草稿。請比較最新版本，合併後再送出。')
+      }
+      throw e
+    }
+  }
+  return <section className="panel"><div className="page-head"><div><h2>{job?.name ?? '載入作業…'}</h2><div className="meta"><span>伺服器 v{job?.version ?? '—'}</span><span>編輯基準 v{body.version}</span><span>{body.dirty ? '有未送出內容' : '已同步基準'}</span></div></div><button disabled={a.busy} onClick={() => void a.run(refresh)}>核對最新版本</button></div>
+    <ErrorBox error={a.error}/>{a.message && <p className="notice" role="status">{a.message}</p>}
+    {stale && <div className="notice" role="alert">已有較新修訂。您的內容仍保留，請先比對並完成合併，再採用最新基準版本。<div className="actions"><button onClick={() => onBuffer({ ...body, version: job!.version, dirty: true })}>我已核對，採用最新基準</button></div></div>}
+    <Field label="需求規格 JSON"><textarea className="mono" rows={14} spellCheck={false} readOnly={!editable} disabled={!job || a.busy} value={body.text} onChange={e => onBuffer({ ...body, text: e.target.value, dirty: true })}/></Field>
+    <p className="muted fine">requirements：需求說明；sources：來源名稱與 fields 欄名；target：目標說明。精確小數使用字串。P2 才提供完整設計表單。</p>
+    {editable && <div className="actions"><button className="primary" disabled={a.busy || !job} onClick={() => void a.run(save)}>保存新修訂</button><button disabled={a.busy || !job} onClick={() => void a.run(async () => { await send(path + '/drafts', 'POST', { base_version: `"${body.version}"`, spec: parsed() }); await refresh(); a.setMessage('個人草稿已保存。') })}>保存個人草稿</button></div>}
+    <details><summary>個人草稿（{drafts.length}）</summary>{drafts.map(d => <div className="actions" key={d.id}><span>{new Date(d.created_at).toLocaleString()} · 基準 {d.base_version}</span><button onClick={() => onBuffer({ text: JSON.stringify(d.spec, null, 2), version: Number(d.base_version.replaceAll('"', '')), dirty: true })}>載入此草稿</button></div>)}</details>
+    <details><summary>修訂歷史與差異（{revisions.length}）</summary>
+      {revisions.map(r => <details key={r.id}><summary>v{r.number} · {r.digest.slice(0, 12)}</summary><pre>{JSON.stringify(r.spec, null, 2)}</pre></details>)}
+      {revisions.length > 1 && <><Field label="選擇比較的舊版本"><select value={older} onChange={e => setOlder(e.target.value)}><option value="">請選擇</option>{revisions.slice(1).map(r => <option key={r.id} value={r.id}>v{r.number}</option>)}</select></Field><button disabled={!older || a.busy} onClick={() => void a.run(async () => setDifference(await api(path + '/diff?before=' + older + '&after=' + revisions[0].id)))}>比較與最新版的差異</button>{difference !== null && <pre>{JSON.stringify(difference, null, 2)}</pre>}</>}
+    </details><hr/>
+    <h3>S2 需求審核</h3><p className="muted">送審綁定已保存修訂與目前環境，未保存的編輯內容不會送審。</p>
+    {job?.head_revision_id && editable ? <>
+      <Field label="新增需求證據內容"><textarea value={proof} onChange={e => setProof(e.target.value)} placeholder="記錄需求、來源用途、目標與核對依據"/></Field>
+      <button disabled={a.busy || !proof.trim()} onClick={() => void a.run(async () => { const artifact = await send<Artifact>(base + '/artifacts', 'POST', { revision_id: job.head_revision_id, filename: 'requirements.txt', content: proof }); setProof(''); setArtifactId(artifact.id); await refresh(); a.setMessage('固定證據已保存。') })}>保存固定證據</button>
+      <Field label="審核證據"><select value={artifactId} onChange={e => setArtifactId(e.target.value)}><option value="">選擇此修訂的證據</option>{artifacts.map(r => <option key={r.id} value={r.id}>{r.filename} · {r.digest.slice(0, 12)}</option>)}</select></Field>
+      {artifactId && <a href={'/api' + base + '/artifacts/' + artifactId + '/download'}>下載選定證據</a>}
+      <Field label="指定審核人"><select value={reviewer} onChange={e => setReviewer(e.target.value)}><option value="">選擇合格審核人</option>{context.members.filter(m => m.roles.includes('reviewer') && m.eligible_roles.includes('reviewer') && context.grants.some(g => g.user_id === m.user_id && g.environment_id === environment?.id && g.actions.includes('review'))).map(m => <option key={m.user_id} value={m.user_id}>{m.username}</option>)}</select></Field>
+      <button className="primary" disabled={a.busy || !environment || !artifactId || !reviewer || body.dirty || stale} onClick={() => void a.run(async () => { await send(path + '/reviews', 'POST', { revision_id: job.head_revision_id, environment_id: environment!.id, stage: 2, evidence: [{ artifact_id: artifactId, kind: 'requirements' }], reviewer_id: reviewer }); a.setMessage('已送審，請到審核中心處理。') })}>送出需求審核</button>
+      {(!environment || body.dirty || stale) && <p className="muted fine">請先選擇環境，保存內容並確認版本一致。</p>}
+    </> : <Empty>保存第一個修訂後，即可準備審核證據。</Empty>}
+    <hr/><div className="stage-list">{stages.map(s => <span key={s.stage} className={'stage ' + (!s.ready ? 'blocked' : '')}>{s.stage} {s.name}{!s.ready ? ' · 未就緒' : s.reviews.some(r => r.status === 'APPROVED') ? ' · 已核准' : s.reviews.some(r => r.status === 'PENDING') ? ' · 待審核' : ''}</span>)}</div>
+  </section>
+}

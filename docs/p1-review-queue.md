@@ -1,6 +1,6 @@
-# P1-08／11 審核與佇列（開發中）
+# P1-08／11 審核與佇列
 
-本批尚未通過完整 gate，不能當作已交付或已部署。
+P1-08／11 基礎於 commit 912dc06f8ec539bd376f17897923208f23c4e72c、pipeline 11 通過。後續待辦與 UI 整合見 p1-ui.md；試用部署仍須整體驗收。
 
 ## 已實作的受控佇列
 
@@ -36,7 +36,7 @@
 
 ## 本批剩餘工作
 
-1. 本機 check／unit／PG40／restore／build 已通過；同 commit CI gate 尚待執行。
-2. 待辦期限編輯與逾期提醒將在 P1-09/10 畫面整合時補齊；不當作目前已交付。
-3. 同 commit CI、映像掃描、Workspace milestone。P1-09/10 UI 在本批 gate 通過後才開始。
+1. P1-08/11 check／unit／PG40／restore／build 與 pipeline 11 已通過。
+2. P1-09/10 已加入待辦期限編輯與逾期一次提醒，驗證紀錄見 p1-ui.md。
+3. P1-09/10 UI 依序於本批 gate 通過後開始，另以自身 commit CI 與 Workspace 證據驗收。
 4. 平台容器／API 與 PostgreSQL restart、部署復原、LAN 驗收仍屬後續整合驗收，未以 subprocess 測試冒充。

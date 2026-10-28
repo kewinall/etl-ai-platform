@@ -1,0 +1,44 @@
+import { useEffect, useState } from 'react'
+import { api, type Context, type Environment, type Job, type User } from './api'
+import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
+
+type Task = { id: string; job_id: string; kind: string; status: string; sequence: number; purpose: string; environment_id: string }
+type Notice = { id: string; kind: string; created_at: string; read_at: string | null; payload: Record<string, unknown> }
+const noticeNames: Record<string, string> = { project_created: '專案已建立', job_created: '作業已建立', revision_saved: '修訂已保存', draft_saved: '個人草稿已保存', artifact_created: '固定證據已保存', review_submitted: '需求已送審', review_approved: '修訂已核准', review_returned: '審核已退回', review_reassigned: '審核人已改派', approvals_invalidated: '原核准已失效', todo_due_changed: '待辦期限已變更', todo_overdue: '待辦已逾期', queue_enqueued: '工作已加入佇列', queue_started: '受控測試已開始', queue_unknown: '工作失聯，等待核對', queue_test_completed: '受控測試已完成', queue_test_reconciled: '失聯測試已核對結束', queue_cancelled: '排隊工作已取消', membership_changed: '專案成員權限已變更', environment_created: '環境已建立', environment_grant_changed: '環境權限已變更' }
+const labels: Record<string, string> = { QUEUED: '排隊中', RUNNING: '執行中', UNKNOWN: '失聯待核對', SUCCEEDED: '受控測試完成', FAILED: '已結束（失敗）', CANCELLED: '已取消' }
+
+export function Operations({ base, context, environment, user, active }: { base: string; context: Context; environment: Environment | undefined; user: User; active: boolean }) {
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [jobs, setJobs] = useState<Job[]>([])
+  const [jobId, setJobId] = useState('')
+  const [kind, setKind] = useState('AI')
+  const [paused, setPaused] = useState(false)
+  const [reason, setReason] = useState('')
+  const a = useAction(); const send = useCommand()
+  const executable = context.roles.includes('operator') && context.grants.some(g => g.user_id === user.id && g.environment_id === environment?.id && g.actions.includes('execute'))
+  async function refresh() {
+    const [queue, jobs] = await Promise.all([api<{ items: Task[]; paused: boolean }>(base + '/queue'), api<Job[]>(base + '/jobs')])
+    setTasks(queue.items); setPaused(queue.paused); setJobs(jobs)
+  }
+  useEffect(() => { if (active) void a.run(refresh) }, [base, active])
+  return <><div className="page-head"><div><p className="eyebrow">CONTROLLED OPERATIONS</p><h1>工作佇列</h1><p className="muted">目前僅驗證合成工作；AI 與 Hop 真實執行尚未就緒。</p></div><button disabled={a.busy} onClick={() => void a.run(refresh)}>更新工作狀態</button></div>
+    <ErrorBox error={a.error}/>{a.message && <p className="notice" role="status">{a.message}</p>}{paused && <p className="notice">新派工已暫停，原工作仍保留。</p>}
+    {executable && <form className="panel" onSubmit={e => { e.preventDefault(); void a.run(async () => { const job = jobs.find(j => j.id === jobId)!; await send(base + '/queue', 'POST', { job_id: job.id, revision_id: job.head_revision_id, environment_id: environment!.id, kind, purpose: 'CONTROLLED_TEST' }); await refresh(); a.setMessage('合成測試已排隊，等待受控 worker 領取。') }) }}>
+      <h2>加入受控測試</h2><div className="grid"><Field label="測試作業"><select required value={jobId} onChange={e => setJobId(e.target.value)}><option value="">選擇已有修訂的作業</option>{jobs.filter(j => j.head_revision_id).map(j => <option key={j.id} value={j.id}>{j.name} · v{j.version}</option>)}</select></Field><Field label="配額類別"><select value={kind} onChange={e => setKind(e.target.value)}><option>AI</option><option>HOP</option></select></Field></div><button disabled={a.busy}>排入合成測試</button>
+    </form>}
+    {tasks.filter(t => !environment || t.environment_id === environment.id).map(t => <article className="panel" key={t.id}><h2>{jobs.find(j => j.id === t.job_id)?.name ?? '作業'}</h2><div className="meta"><span className="badge">{labels[t.status]}</span><span>{t.kind} 配額</span><span>順序 {t.sequence}</span><span>合成測試，無外部寫入</span></div>
+      {t.status === 'UNKNOWN' && <p className="notice error">工作已失聯，配額仍保留。不會自動重新執行。</p>}
+      {t.status === 'UNKNOWN' && executable && <form onSubmit={e => { e.preventDefault(); void a.run(async () => { await send(base + '/queue/' + t.id + '/reconcile-test', 'POST', { reason }); await refresh() }) }}><Field label="合成測試核對理由（至少 10 字）"><textarea required minLength={10} value={reason} onChange={e => setReason(e.target.value)}/></Field><p className="fine muted">後端將檢查受控結果表並封鎖舊 worker，結束此測試；不重新派送。</p><button disabled={a.busy}>核對並結束此合成測試</button></form>}
+    </article>)}{!tasks.length && <Empty>目前沒有排隊工作。</Empty>}
+  </>
+}
+
+export function Notifications({ base, active }: { base: string; active: boolean }) {
+  const [items, setItems] = useState<Notice[]>([])
+  const a = useAction(); const send = useCommand()
+  async function refresh() { setItems(await api<Notice[]>(base + '/notifications')) }
+  useEffect(() => { if (active) void a.run(refresh) }, [base, active])
+  return <><div className="page-head"><div><p className="eyebrow">ACTIVITY</p><h1>站內通知</h1><p className="muted">通知僅提醒；實際核准與工作狀態以後端為準。</p></div><button disabled={a.busy} onClick={() => void a.run(refresh)}>更新通知</button></div><ErrorBox error={a.error}/>
+    {items.map(n => <article key={n.id} className="panel"><h2>{noticeNames[n.kind] ?? '專案活動更新'} {!n.read_at && <span className="badge">未讀</span>}</h2><p className="fine muted">{new Date(n.created_at).toLocaleString()}</p>{typeof n.payload.reason === 'string' && <p>{n.payload.reason}</p>}<details><summary>查看事件紀錄</summary><pre>{JSON.stringify(n.payload, null, 2)}</pre></details>{!n.read_at && <button disabled={a.busy} onClick={() => void a.run(async () => { await send(base + '/notifications/' + n.id + '/read', 'POST', {}); await refresh() })}>標示已讀</button>}</article>)}{!items.length && <Empty>目前沒有通知。</Empty>}
+  </>
+}

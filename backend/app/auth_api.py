@@ -208,6 +208,25 @@ def members(project_id: UUID, actor: Identity):
             JOIN users u ON u.id=m.user_id WHERE project_id=%s ORDER BY u.username''', (project_id,)).fetchall()
 
 
+@router.get('/projects/{project_id}/context')
+def project_context(project_id: UUID, actor: Identity):
+    with connect() as conn:
+        roles = authorize(conn,actor,project_id)
+        people = conn.execute('''SELECT m.user_id,u.username,m.roles,u.eligible_roles FROM memberships m
+            JOIN users u ON u.id=m.user_id WHERE project_id=%s AND u.active ORDER BY u.username''',(project_id,)).fetchall()
+        grants = conn.execute('SELECT environment_id,user_id,actions FROM environment_grants WHERE project_id=%s',
+                              (project_id,)).fetchall()
+        return {'roles':sorted(roles),'members':people,'grants':grants}
+
+
+@router.get('/projects/{project_id}/member-candidates')
+def member_candidates(project_id: UUID, actor: Identity):
+    with connect() as conn:
+        authorize(conn,actor,project_id,roles={'project_admin'})
+        return conn.execute('''SELECT id user_id,username,eligible_roles FROM users
+            WHERE active ORDER BY username LIMIT 100''').fetchall()
+
+
 @router.put('/projects/{project_id}/members/{user_id}')
 def set_member(project_id: UUID, user_id: UUID, data: MemberInput, actor: Identity, key: Key = None):
     roles_check(data.roles)

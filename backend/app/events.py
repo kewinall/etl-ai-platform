@@ -53,14 +53,17 @@ def dispatch_once():
 
 
 def main():
+    from app.todos import remind_once
     parser = argparse.ArgumentParser()
     parser.add_argument('--once', action='store_true')
     args = parser.parse_args()
     if args.once:
+        remind_once()
         dispatch_once()
         return
     while True:
         try:
+            remind_once()
             delivered = dispatch_once()
         except (psycopg.Error, OSError, RuntimeError):
             delivered = False
