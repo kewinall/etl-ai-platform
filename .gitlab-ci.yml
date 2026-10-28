@@ -1,5 +1,8 @@
 stages: [verify, test, build]
 
+default:
+  tags: [aiserver-trusted]
+
 variables:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
@@ -34,11 +37,8 @@ backend-test:
 image-build:
   stage: build
   image: docker:29.9.0-cli@sha256:1a4c7cb63513f349bdad01fcc6e0f3f2f67d37b9da86f14dc0d4a0942eecda00
-  services:
-    - docker:29-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977
-  variables:
-    DOCKER_HOST: tcp://docker:2375
-    DOCKER_TLS_CERTDIR: ""
   script:
+    - docker info --format '{{.ServerVersion}}'
     - docker build --pull=false -t "etl-ai-api:$CI_COMMIT_SHA" backend
     - docker build --pull=false -t "etl-ai-web:$CI_COMMIT_SHA" frontend
+    - docker image inspect "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" --format '{{index .RepoTags 0}} {{.Id}}'
