@@ -1,0 +1,68 @@
+"""Pure host-operator safety tests; no Docker daemon or private state access."""
+import io
+import sys
+import tarfile
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'scripts'))
+import trial_ops as ops
+import trial_recovery as recovery
+
+
+def test_reject_foreign_volume_before_any_docker_call(monkeypatch):
+    def forbidden(*args,**kwargs):
+        raise AssertionError('external call must not happen')
+    monkeypatch.setattr(ops,'run',forbidden)
+    for name in ['postgres-rag','etl-ai-trial-pgdata-../other','etl-ai-trial-artifacts-ABC','other']:
+        with pytest.raises(RuntimeError,match='outside'):
+            ops.check_volume(name)
+
+
+def test_release_requires_success_full_sha_and_fixed_images(monkeypatch):
+    release = {'commit':'a'*40,'project_id':2,'ci_status':'success','images':{k:'sha256:'+'b'*64 for k in ['api','web','db']}}
+    monkeypatch.setattr(ops,'image_id',lambda value:value)
+    ops.validate_release(release)
+    for bad in [{**release,'commit':'main'},{**release,'ci_status':'running'},{**release,'project_id':1},
+                {**release,'images':{'api':'latest','web':'latest','db':'latest'}}]:
+        with pytest.raises(RuntimeError):
+            ops.validate_release(bad)
+
+
+def test_private_state_atomic_and_no_secret_in_json(tmp_path):
+    path = tmp_path/'state.json'
+    ops.private_json(path,{'commit':'a'*40})
+    assert path.stat().st_mode & 0o777==0o600
+    assert ops.load(path)=={'commit':'a'*40}
+    assert list(tmp_path.iterdir())==[path]
+
+
+def test_archive_validation_blocks_traversal_and_symlinks(tmp_path):
+    for name,kind in [('../escape',tarfile.REGTYPE),('/absolute',tarfile.REGTYPE),
+                      (str(uuid4())+'/'+str(uuid4()),tarfile.SYMTYPE),('config.toml',tarfile.REGTYPE)]:
+        path = tmp_path/'bad.tar'
+        with tarfile.open(path,'w') as archive:
+            item = tarfile.TarInfo(name); item.type=kind; item.size=0
+            archive.addfile(item,io.BytesIO())
+        with pytest.raises(RuntimeError):
+            recovery.validate_artifact_tar(path)
+    path = tmp_path/'good.tar'
+    with tarfile.open(path,'w') as archive:
+        item = tarfile.TarInfo(str(uuid4())+'/'+str(uuid4())); item.size=3
+        archive.addfile(item,io.BytesIO(b'abc'))
+    recovery.validate_artifact_tar(path)
+
+
+def test_bundle_requires_exact_regular_members(tmp_path):
+    path = tmp_path/'bundle.tar'
+    names = ['database.dump','artifacts.tar','db_password','identity_key','manifest.json']
+    with tarfile.open(path,'w') as archive:
+        for name in names:
+            item = tarfile.TarInfo(name); item.size=0; archive.addfile(item,io.BytesIO())
+    recovery.validate_bundle(path)
+    with tarfile.open(path,'a') as archive:
+        item = tarfile.TarInfo('extra'); archive.addfile(item,io.BytesIO())
+    with pytest.raises(RuntimeError):
+        recovery.validate_bundle(path)

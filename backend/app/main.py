@@ -2,6 +2,7 @@ import hashlib
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
+import psycopg
 from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -81,6 +82,15 @@ def result(value):
 @app.get("/api/health/live", tags=["health"])
 def liveness() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get('/api/health/ready',tags=['health'])
+def readiness():
+    from app.ops_contract import readiness as check
+    try:
+        return check()
+    except (OSError, RuntimeError, KeyError, psycopg.Error):
+        raise DomainError(503,'NOT_READY','平台尚未就緒。') from None
 
 
 @app.get("/api/projects", response_model=list[ProjectView])

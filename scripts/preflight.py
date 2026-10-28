@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -21,6 +22,16 @@ def available_memory_bytes() -> int:
     raise RuntimeError("MemAvailable unavailable")
 
 
+def own_web_listener() -> bool:
+    ids = subprocess.check_output(['docker','ps','-q','--filter','label=com.docker.compose.project=etl-ai-trial',
+                                   '--filter','label=com.docker.compose.service=web'],text=True).split()
+    if len(ids)!=1:
+        return False
+    row = json.loads(subprocess.check_output(['docker','inspect',ids[0]],text=True))[0]
+    ports = row['NetworkSettings']['Ports'].get('8080/tcp') or []
+    return row['State']['Running'] and ports==[{'HostIp':TRIAL_IP,'HostPort':str(TRIAL_PORT)}]
+
+
 def main() -> None:
     failures: list[str] = []
     available_mem = available_memory_bytes()
@@ -34,10 +45,12 @@ def main() -> None:
         try:
             sock.bind((TRIAL_IP, TRIAL_PORT))
         except OSError as error:
-            failures.append(f"trial address/port unavailable: {error}")
-    secret = ROOT / ".secrets" / "db_password"
-    if secret.exists() and (secret.stat().st_mode & 0o077):
-        failures.append("db_password permissions must be 0600 or stricter")
+            if not own_web_listener():
+                failures.append(f"trial address/port unavailable and not owned by trial web: {error}")
+    for name in ('db_password','identity_key','recovery_password'):
+        secret = ROOT / '.secrets' / name
+        if secret.exists() and (secret.is_symlink() or secret.stat().st_mode & 0o077):
+            failures.append(f'{name} permissions must be private regular file')
     print(f"available_memory_gib={available_mem / 1024**3:.2f}")
     print(f"projected_memory_gib={(available_mem - new_memory) / 1024**3:.2f}")
     print(f"available_disk_gib={available_disk / 1024**3:.2f}")

@@ -21,17 +21,13 @@ build:
 	$(COMPOSE) build --pull=false
 
 deploy-trial:
-	@echo 'P1 deploy gate not ready: implement migration, authorization, queue, backup and smoke first.' >&2
-	@exit 2
+	python3 scripts/trial_ops.py deploy --release "$(RELEASE)"
 
 smoke-p1:
-	@echo 'P1 smoke gate not ready: implement full P1 contract first.' >&2
-	@exit 2
+	python3 scripts/trial_ops.py smoke
 
 backup-verify:
-	@echo 'P1 backup verification not ready: implement restore test first.' >&2
-	@exit 2
+	python3 scripts/trial_ops.py backup
 
 rollback-trial:
-	@echo 'P1 rollback gate not ready: stop dispatch and verify backup before enabling.' >&2
-	@exit 2
+	python3 scripts/trial_ops.py rollback $(if $(BACKUP),--backup "$(BACKUP)",)
