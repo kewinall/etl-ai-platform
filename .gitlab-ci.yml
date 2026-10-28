@@ -1,0 +1,44 @@
+stages: [verify, test, build]
+
+variables:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+verify-ci-commit:
+  stage: verify
+  image: python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
+  script:
+    - python scripts/verify_ci_commit.py
+
+secret-check:
+  stage: verify
+  image: python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
+  script:
+    - python scripts/check_secrets.py
+
+frontend-check:
+  stage: test
+  image: node:22-bookworm-slim@sha256:d91226b0c15d3ca6b84170510bcde09f1d495a1b6a4dfbf82d6243a3a4ff6180
+  script:
+    - cd frontend
+    - npm ci
+    - npm run check
+
+backend-test:
+  stage: test
+  image: python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
+  script:
+    - pip install -r backend/requirements-dev.lock
+    - ruff check backend scripts
+    - PYTHONPATH=backend pytest -q backend/tests
+
+image-build:
+  stage: build
+  image: docker:29.9.0-cli@sha256:1a4c7cb63513f349bdad01fcc6e0f3f2f67d37b9da86f14dc0d4a0942eecda00
+  services:
+    - docker:29-dind@sha256:9e79b879b177fbd72c34376a3dd3d91747da5db49e1f560f76aea59561471977
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  script:
+    - docker build --pull=false -t "etl-ai-api:$CI_COMMIT_SHA" backend
+    - docker build --pull=false -t "etl-ai-web:$CI_COMMIT_SHA" frontend
