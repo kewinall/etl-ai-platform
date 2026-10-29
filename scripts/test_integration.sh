@@ -3,16 +3,24 @@ set -eu
 cd "$(dirname "$0")/.."
 run_id="etl-ai-ci-${CI_JOB_ID:-local-$$}"
 pg="$run_id-db-image"
+archive_check="$run_id-archive-check"
 cleanup() {
     docker rm -f "$run_id-test" "$run_id-db" >/dev/null 2>&1 || true
     docker network rm "$run_id" >/dev/null 2>&1 || true
     docker volume rm "$run_id-blobs" "$run_id-restored-blobs" >/dev/null 2>&1 || true
+    docker image rm "$archive_check" >/dev/null 2>&1 || true
     rm -f "/tmp/$run_id.dump" "/tmp/$run_id.artifacts.tar"
 }
 trap cleanup EXIT INT TERM
 # Build before entering an isolated, no-egress test network.
 docker build -f backend/Dockerfile.test -t "$run_id-test" backend
 docker build -t "$pg" database
+# CI's Docker CLI image has no Python and its checkout path is not a host bind
+# path. Stream the two operator modules into an isolated helper image instead.
+docker build --pull=false -t "$archive_check" -f - scripts <<EOF
+FROM $run_id-test
+COPY trial_ops.py trial_recovery.py /checks/
+EOF
 docker volume create "$run_id-blobs" >/dev/null
 docker volume create "$run_id-restored-blobs" >/dev/null
 docker run --rm --network none -v "$run_id-blobs:/original" -v "$run_id-restored-blobs:/restored" \
@@ -38,7 +46,7 @@ recovery_before=$(docker run --rm --network "$run_id" --memory 768m --user 10001
 # actual backup archive contract before copying to an independent volume.
 docker run --rm --network none --user 10001:10001 -v "$run_id-blobs:/artifacts:ro" \
     "$run_id-test" tar cf - -C /artifacts . > "/tmp/$run_id.artifacts.tar"
-python3 -c 'import sys; sys.path.insert(0,"scripts"); from trial_recovery import validate_artifact_tar; validate_artifact_tar(sys.argv[1])' "/tmp/$run_id.artifacts.tar"
+docker run --rm --network none -i "$archive_check" python -c 'import shutil,sys,tempfile; sys.path.insert(0,"/checks"); from trial_recovery import validate_artifact_tar; f=tempfile.NamedTemporaryFile(); shutil.copyfileobj(sys.stdin.buffer,f); f.flush(); validate_artifact_tar(f.name)' < "/tmp/$run_id.artifacts.tar"
 printf '%s\n' 'Nonempty source and intake backup archive paths PASS'
 # Restore into a new DB, verify schema/content fingerprints and idempotent migration.
 docker exec "$run_id-db" pg_dump -U postgres -Fc etl_ai_test > "/tmp/$run_id.dump"
