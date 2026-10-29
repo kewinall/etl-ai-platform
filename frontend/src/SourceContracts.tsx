@@ -13,8 +13,8 @@ const blank = (): Contract => ({ name: '', description: '', data_nature: '合成
   fields: [{ name: '', type: 'STRING', nullable: true }], sheet_name: null, header_row: 1, last_row: null })
 const kinds: [Kind, string][] = [['STRING', '文字'], ['INT64', '整數'], ['DECIMAL', '精確小數'], ['BOOLEAN', '是／否'], ['DATE', '日期'], ['DATETIME', '日期時間']]
 
-export function SourceContracts({ base, jobId, editable, canUpload, active, onUse }: {
-  base: string; jobId: string; editable: boolean; canUpload: boolean; active: boolean; onUse: (sources: { name: string; fields: string[] }[]) => void
+export function SourceContracts({ base, jobId, editable, canUpload, canReadData, active, onUse }: {
+  base: string; jobId: string; editable: boolean; canUpload: boolean; canReadData: boolean; active: boolean; onUse: (sources: { name: string; fields: string[] }[]) => void
 }) {
   const [sources, setSources] = useState<Source[]>([])
   const [form, setForm] = useState<Contract>(blank)
@@ -76,6 +76,6 @@ export function SourceContracts({ base, jobId, editable, canUpload, active, onUs
       </fieldset>)}
       <div className="actions"><button type="button" onClick={() => setForm({ ...form, fields: [...form.fields, { name: '', type: 'STRING', nullable: true }] })}>新增欄位</button><button className="primary">保存來源資料規格</button><button type="button" onClick={() => setOpen(false)}>關閉表單</button></div>
     </fieldset></form>}
-    <SourceUploads base={base} jobId={jobId} sources={sources} editable={editable} canUpload={canUpload} active={active}/>
+    <SourceUploads base={base} jobId={jobId} sources={sources} editable={editable} canUpload={canUpload} canReadData={canReadData} active={active}/>
   </section>
 }

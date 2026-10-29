@@ -85,3 +85,14 @@ def authorize_environment(conn, actor, project_id, environment_id, action):
         (project_id, environment_id, actor.id)).fetchone()
     if not row or action not in row['actions']:
         raise DomainError(403, 'ENVIRONMENT_ACCESS_DENIED', '沒有此環境的操作權限。')
+
+
+# Explicit project roles, intersected with current account eligibility on every request.
+DATA_ROLES = {'data_reader', 'source_owner'}
+
+
+def authorize_data(conn, actor, project_id):
+    effective = authorize(conn, actor, project_id)
+    if not effective & DATA_ROLES:
+        raise DomainError(403, 'SOURCE_DATA_ACCESS_DENIED', '需要此專案的資料讀取或資料提供者資格。')
+    return effective

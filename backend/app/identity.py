@@ -17,7 +17,7 @@ from app.db import connect
 
 HASHER = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 DUMMY_HASH = HASHER.hash(secrets.token_urlsafe(32))
-ROLES = {'viewer', 'editor', 'reviewer', 'operator', 'project_admin', 'source_owner'}
+ROLES = {'viewer', 'editor', 'reviewer', 'operator', 'project_admin', 'source_owner', 'data_reader'}
 
 
 def token_digest(raw):

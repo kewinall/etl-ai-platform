@@ -38,10 +38,10 @@ if mode=='seed':
         a=client(); password=secrets.token_urlsafe(20)
         assert activate(a,bootstrap_token(),'restore-owner',password).status_code==200
         assert sign_in(a,'restore-owner',password).status_code==200
-        c,_,uid=create_user(a,roles=['project_admin','editor','reviewer'])
+        c,_,uid=create_user(a,roles=['project_admin','editor','reviewer','data_reader'])
         project=a.post('/api/projects',json={'name':'Parser recovery','owner_id':uid}).json()['id']
         base=f'/api/projects/{project}'
-        assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer']}).status_code==200
+        assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer','data_reader']}).status_code==200
         job=c.post(base+'/jobs',json={'name':'Restore dataset'}).json()['id']
         revision=c.post(base+f'/jobs/{job}/revisions',json={'spec':{'requirements':'保留 id 與 amount','sources':[{'name':'synthetic','fields':['id','amount']}],'target':'synthetic.copied'}},headers={'If-Match':'"0"'})
         assert revision.status_code==201

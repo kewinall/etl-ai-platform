@@ -6,18 +6,20 @@ from uuid import UUID, uuid4
 from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
-from app.access import authorize
+from app.access import authorize, authorize_data
 from app.contracts import DomainError, digest
 from app.db import connect
 from app.events import emit
 
 
-def command(actor, project_id, key, payload, action, *, roles=None):
+def command(actor, project_id, key, payload, action, *, roles=None, data=False):
     if not key or not 1 <= len(key) <= 128:
         raise DomainError(422, "IDEMPOTENCY_KEY_REQUIRED", "請提供1–128字元的冪等鍵。")
     fingerprint = digest(payload)
     with connect() as conn:
         authorize(conn, actor, project_id, write=True, roles=roles)
+        if data:
+            authorize_data(conn, actor, project_id)
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                      (f"{project_id}:{actor.id}:{key}",))
         old = conn.execute("""SELECT * FROM idempotency_results

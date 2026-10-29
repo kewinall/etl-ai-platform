@@ -8,7 +8,7 @@ from app import ops_contract, parser_dispatch
 from app.contracts import DomainError
 from app.db import connect
 from app.parse_worker import run_once
-from test_auth import admin, auth_env
+from test_auth import admin, auth_env, create_user
 from test_reviews import review_project
 from test_source_contracts import CONTRACT
 from test_uploads import RAW, put, source, start
@@ -42,6 +42,30 @@ def test_real_worker_receipt_permissions_and_immutability(review_project,tmp_pat
         conn.execute('UPDATE source_validations SET valid=false WHERE upload_id=%s',(u['id'],))
     assert c.put(base+f'/members/{uid}',json={'roles':[]}).status_code==200
     assert c.get(route+'/validation').status_code==403
+
+
+def test_structure_and_masked_preview_remain_visible_without_sample_grant(review_project,tmp_path):
+    a,c,_,base,job,_=review_project
+    _,_,route=sealed(c,base,job)
+    assert run_once(uuid4(),tmp_path/'scratch')
+    limited,_,user_id=create_user(a,'limited',roles=['editor','data_reader'])
+    assert c.put(base+f'/members/{user_id}',json={'roles':['editor']}).status_code==200
+    assert limited.get(base+f'/jobs/{job}/sources').status_code==200
+    masked=limited.get(route+'/validation')
+    assert masked.status_code==200,masked.text
+    assert masked.json()['sample_view']=='masked' and not masked.json()['can_reveal']
+    assert masked.json()['receipt']['result']['result']['preview'][0]['amount']=='[遮蔽]'
+    assert limited.get(route+'/validation?reveal=true').json()['error']['code']=='SOURCE_DATA_ACCESS_DENIED'
+    assert limited.get(route+'/download').status_code==403
+    assert c.put(base+f'/members/{user_id}',json={'roles':['editor','data_reader']}).status_code==200
+    original=limited.get(route+'/validation?reveal=true')
+    assert original.status_code==200 and original.json()['sample_view']=='original'
+    assert original.json()['receipt']['result']['result']['preview'][0]['amount']=='10.25'
+    assert limited.get(route+'/download').content==b'id,amount\n001,10.25\n'
+    assert c.put(base+f'/members/{user_id}',json={'roles':['editor']}).status_code==200
+    assert limited.get(route+'/validation?reveal=true').status_code==403
+    assert limited.get(route+'/download').status_code==403
+    assert limited.get(route+'/validation').json()['receipt']['result']['result']['preview'][0]['amount']=='[遮蔽]'
 
 
 def test_single_claim_expiry_retains_slot_and_rejects_old_worker(review_project):

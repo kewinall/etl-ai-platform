@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 
 from app import service
-from app.access import Actor, authorize, current_actor
+from app.access import DATA_ROLES, Actor, authorize, current_actor
 from app.contracts import DomainError
 from app.db import connect
 
@@ -54,17 +54,19 @@ def revision_diff(project_id: UUID, job_id: UUID, before: UUID, after: UUID, act
 def create_draft(project_id: UUID, job_id: UUID, data: DraftInput, actor: Identity, key: Key=None):
     value, _ = service.command(actor,project_id,key,
         {'operation':'save_draft','job_id':str(job_id),**data.model_dump()},
-        lambda c: (service.save_draft(c,actor,project_id,job_id,data.base_version,data.spec),201))
+        lambda c: (service.save_draft(c,actor,project_id,job_id,data.base_version,data.spec),201),
+        data=data.spec.get('kind') == 'testset')
     return value
 
 
 @router.get('/jobs/{job_id}/drafts')
 def drafts(project_id: UUID, job_id: UUID, actor: Identity):
     with connect() as conn:
-        authorize(conn,actor,project_id)
+        roles=authorize(conn,actor,project_id)
         service.job(conn,project_id,job_id)
-        return conn.execute('''SELECT * FROM drafts WHERE project_id=%s AND job_id=%s AND user_id=%s
+        rows=conn.execute('''SELECT * FROM drafts WHERE project_id=%s AND job_id=%s AND user_id=%s
             ORDER BY created_at DESC,id LIMIT 100''',(project_id,job_id,actor.id)).fetchall()
+        return rows if roles & DATA_ROLES else [row for row in rows if row['spec'].get('kind') != 'testset']
 
 
 @router.get('/drafts/{draft_id}')
@@ -73,7 +75,7 @@ def draft(project_id: UUID, draft_id: UUID, actor: Identity):
         authorize(conn,actor,project_id)
         row = conn.execute('SELECT * FROM drafts WHERE project_id=%s AND id=%s AND user_id=%s',
                            (project_id,draft_id,actor.id)).fetchone()
-        if not row:
+        if not row or row['spec'].get('kind') == 'testset' and not (authorize(conn,actor,project_id) & DATA_ROLES):
             raise DomainError(404,'DRAFT_NOT_FOUND','找不到自己的草稿。')
         return row
 

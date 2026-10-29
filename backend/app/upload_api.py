@@ -10,7 +10,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from app import service, uploads
-from app.access import Actor, authorize, current_actor
+from app.access import Actor, authorize, authorize_data, current_actor
 from app.contracts import DomainError
 from app.db import connect
 
@@ -94,7 +94,7 @@ def cancel(project_id: UUID,upload_id: UUID,actor: Identity,key: Key=None):
 @router.get('/uploads/{upload_id}/download')
 def download(project_id: UUID,upload_id: UUID,actor: Identity):
     with connect() as conn:
-        authorize(conn,actor,project_id)
+        authorize_data(conn,actor,project_id)
         row=uploads.get(conn,project_id,upload_id)
         if row['original_id'] is None:
             raise DomainError(409,'UPLOAD_NOT_SEALED','原始檔尚未完整保存。')

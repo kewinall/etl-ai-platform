@@ -12016,6 +12016,16 @@
               "title": "Upload Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "reveal",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Reveal",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

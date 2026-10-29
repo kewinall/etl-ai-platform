@@ -65,6 +65,23 @@ def test_versioned_answers_confirmation_and_download(review_project):
             conn.execute(f'DELETE FROM {table}')
 
 
+def test_sample_access_revocation_blocks_reads_and_idempotent_replay(review_project):
+    _,c,uid,base,job,p=review_project
+    route,data,_=setup(c,base,job,p)
+    row=save(c,route,data,key='sample-save').json()
+    assert c.get(route+f'/revisions/{row["id"]}/download').status_code==200
+    assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer']}).status_code==200
+    for url in (route,route+'/revisions',route+f'/revisions/{row["id"]}',
+                route+f'/revisions/{row["id"]}/download',
+                route+f'/revisions/{row["id"]}/confirmation-context?environment_id={p["environment_id"]}',
+                base+f'/jobs/{job}/evaluations'):
+        assert c.get(url).json()['error']['code']=='SOURCE_DATA_ACCESS_DENIED'
+    assert save(c,route,data,key='sample-save').json()['error']['code']=='SOURCE_DATA_ACCESS_DENIED'
+    assert c.get(base+f'/jobs/{job}/sources').status_code==200
+    assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer','data_reader']}).status_code==200
+    assert save(c,route,data,key='sample-save').json()['id']==row['id']
+
+
 def test_stale_answers_preserve_draft_and_invalidate_confirmation_context(review_project):
     _,c,_,base,job,p=review_project
     route,data,d=setup(c,base,job,p); row=save(c,route,data).json()
@@ -100,8 +117,8 @@ def test_formal_requires_distinct_person_and_environment_grant(review_project):
     env=c.post(base+'/environments',json={'name':'Formal','mode':'PRODUCTION'}).json()['id']
     assert c.put(base+f'/environments/{env}/grants/{uid}',json={'actions':['review']}).status_code==200
     assert confirm(c,route,row,env).json()['error']['code']=='DISTINCT_PERSON_REQUIRED'
-    other,_,oid=create_user(a,'independent',roles=['reviewer'])
-    assert c.put(base+f'/members/{oid}',json={'roles':['reviewer']}).status_code==200
+    other,_,oid=create_user(a,'independent',roles=['reviewer','data_reader'])
+    assert c.put(base+f'/members/{oid}',json={'roles':['reviewer','data_reader']}).status_code==200
     assert confirm(other,route,row,env).status_code==403
     assert c.put(base+f'/environments/{env}/grants/{oid}',json={'actions':['review']}).status_code==200
     r=confirm(other,route,row,env); assert r.status_code==201,r.text
@@ -119,8 +136,8 @@ def test_cross_job_scope_and_same_person_alias_denied(review_project):
     assert c.get(wrong+f'/revisions/{row["id"]}/download').status_code==404
     with connect() as conn:
         person=str(conn.execute('SELECT person_id FROM users WHERE id=%s',(uid,)).fetchone()['person_id'])
-    alias,_,aid=create_user(a,'alias-reviewer',roles=['reviewer'],person_id=person)
-    assert c.put(base+f'/members/{aid}',json={'roles':['reviewer']}).status_code==200
+    alias,_,aid=create_user(a,'alias-reviewer',roles=['reviewer','data_reader'],person_id=person)
+    assert c.put(base+f'/members/{aid}',json={'roles':['reviewer','data_reader']}).status_code==200
     env=c.post(base+'/environments',json={'name':'Formal alias','mode':'PRODUCTION'}).json()['id']
     assert c.put(base+f'/environments/{env}/grants/{aid}',json={'actions':['review']}).status_code==200
     assert confirm(alias,route,row,env).json()['error']['code']=='DISTINCT_PERSON_REQUIRED'

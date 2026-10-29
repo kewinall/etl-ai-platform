@@ -131,6 +131,8 @@ def test_cross_project_upload_ids_and_atomic_seal(review_project,monkeypatch):
     other=a.post('/api/projects',json={'name':'Other','owner_id':uid}).json()['id']
     wrong=f'/api/projects/{other}/uploads/{u["id"]}'
     assert c.get(wrong).status_code==404
+    assert c.get(wrong+'/download').status_code==403
+    assert c.put(f'/api/projects/{other}/members/{uid}',json={'roles':['project_admin','data_reader']}).status_code==200
     assert c.get(wrong+'/download').status_code==404
     assert put(c,wrong+'/chunks/0',content=RAW).status_code==404
     assert put(c,route+'/chunks/0',content=RAW).status_code==200

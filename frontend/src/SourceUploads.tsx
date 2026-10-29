@@ -6,15 +6,15 @@ import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 type Source = { id: string; head_revision_id: string; contract: { name: string; format: 'CSV' | 'XLSX' } }
 type Upload = { id: string; source_id: string; contract_revision_id: string; filename: string; status: string;
   business_date: string; batch_code: string; received_bytes: number; expected_bytes: number; expected_digest: string; original_id: string | null }
-type Validation = { status: string; attempt: { error_code: string | null } | null;
+type Validation = { status: string; sample_view: 'masked' | 'original'; can_reveal: boolean; attempt: { error_code: string | null } | null;
   receipt: { result: { code?: string; details?: Record<string, unknown>; result?: { row_count: number; preview: Record<string, unknown>[]; preview_truncated: boolean } } } | null }
 type Readiness = { status: string; dataset_digest: string | null; missing_sources: string[]; invalid_sources: string[] }
 const labels: Record<string, string> = { UPLOADING: '上傳中／可續傳', QUEUED: '等待解析', PARSING: '解析中', VALID: '驗證通過', INVALID: '資料驗證未通過', UNKNOWN: '失聯待核對', ABANDONED: '已核對結案', EXPIRED: '上傳逾時', CANCELLED: '已取消' }
 const readyLabels: Record<string, string> = { BLOCKED_NO_SOURCE: '尚無來源規格', BLOCKED_MISSING_SOURCE: '必填來源尚未選齊', BLOCKED_SOURCE_VALIDATION: '選用來源需重新驗證', READY_FOR_MANUAL_START: '來源已到齊，等待手動啟動' }
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 
-export function SourceUploads({ base, jobId, sources, canUpload, editable, active }: {
-  base: string; jobId: string; sources: Source[]; canUpload: boolean; editable: boolean; active: boolean
+export function SourceUploads({ base, jobId, sources, canUpload, canReadData, editable, active }: {
+  base: string; jobId: string; sources: Source[]; canUpload: boolean; canReadData: boolean; editable: boolean; active: boolean
 }) {
   const [sourceId, setSourceId] = useState('')
   const [date, setDate] = useState(today)
@@ -25,6 +25,7 @@ export function SourceUploads({ base, jobId, sources, canUpload, editable, activ
   const [current, setCurrent] = useState<Upload | null>(null)
   const [history, setHistory] = useState<Upload[]>([])
   const [validation, setValidation] = useState<Validation | null>(null)
+  const [reveal, setReveal] = useState(false)
   const [selection, setSelection] = useState<{ upload_id: string; version: number } | null>(null)
   const [readiness, setReadiness] = useState<Readiness | null>(null)
   const [progress, setProgress] = useState('')
@@ -37,7 +38,7 @@ export function SourceUploads({ base, jobId, sources, canUpload, editable, activ
   const scopeValid = Boolean(source && /^\d{4}-\d{2}-\d{2}$/.test(date) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(batch))
   const pending = current?.status === 'UPLOADING'
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; stop.current = true; hashing.current?.abort() } }, [])
-  useEffect(() => { if (!active) { stop.current = true; hashing.current?.abort() } }, [active])
+  useEffect(() => { if (!active) { stop.current = true; hashing.current?.abort() } if (!active || !canReadData) { setReveal(false); setValidation(null) } }, [active, canReadData])
   useEffect(() => { if (!sourceId && sources.length) setSourceId(sources[0].id) }, [sources, sourceId])
   async function refresh() {
     if (!scopeValid) return
@@ -57,19 +58,19 @@ export function SourceUploads({ base, jobId, sources, canUpload, editable, activ
     const id = current.id
     async function poll() {
       try {
-        const value = await api<Validation>(base + '/uploads/' + id + '/validation')
+        const value = await api<Validation>(base + '/uploads/' + id + '/validation' + (reveal && canReadData ? '?reveal=true' : ''))
         if (cancelled) return
         setValidation(value)
         if (!['UPLOADING', 'QUEUED', 'PARSING'].includes(value.status)) setProgress('')
         setCurrent(old => old?.id === id ? { ...old, status: value.status } : old)
         setHistory(old => old.map(u => u.id === id ? { ...u, status: value.status } : u))
-      } catch (error) { if (!cancelled) a.setError(error) }
+      } catch (error) { if (!cancelled) { setValidation(null); setReveal(false); a.setError(error) } }
     }
     void poll()
     const timer = ['QUEUED', 'PARSING'].includes(current.status) ? setInterval(() => void poll(), 2000) : undefined
     return () => { cancelled = true; clearInterval(timer) }
-  }, [base, current?.id, current?.status, active])
-  function newUpload() { setCurrent(null); setValidation(null); setFile(null); setInputKey(n => n + 1); setConfirmed(false); setProgress('') }
+  }, [base, current?.id, current?.status, active, reveal, canReadData])
+  function newUpload() { setCurrent(null); setValidation(null); setReveal(false); setFile(null); setInputKey(n => n + 1); setConfirmed(false); setProgress('') }
   async function transmit() {
     if (!file || !source || !confirmed) throw new Error('請選擇檔案並確認來源與批次。')
     const limit = source.contract.format === 'CSV' ? 500000000 : 100000000
@@ -102,7 +103,7 @@ export function SourceUploads({ base, jobId, sources, canUpload, editable, activ
     if (mounted.current) { setCurrent(sealed); setProgress('原檔已完整保存，等待解析。'); await refresh(); a.setMessage('上傳完成；解析通過後仍需明確選用此版本。') }
   }
   async function inspect(row: Upload) {
-    setDate(row.business_date); setBatch(row.batch_code); setCurrent(row); setValidation(null)
+    setDate(row.business_date); setBatch(row.batch_code); setCurrent(row); setValidation(null); setReveal(false)
     setFile(null); setInputKey(n => n + 1); setConfirmed(false); setProgress('')
   }
   const preview = validation?.receipt?.result.result
@@ -126,8 +127,10 @@ export function SourceUploads({ base, jobId, sources, canUpload, editable, activ
       {validation?.attempt?.error_code && <p className="notice">解析原因：{validation.attempt.error_code}</p>}
       {validation?.receipt?.result.code && <p className="notice">資料原因：{validation.receipt.result.code}</p>}
       {validation?.receipt?.result.details && <details><summary>查看資料問題位置</summary><pre>{JSON.stringify(validation.receipt.result.details, null, 2)}</pre></details>}
+      {validation?.receipt && canReadData && validation.can_reveal && <button disabled={a.busy} onClick={() => { setValidation(null); setReveal(value => !value) }}>{validation.sample_view === 'original' ? '隱藏原始樣本' : '查看原始樣本'}</button>}
+      {validation?.receipt && <p className="fine">{validation.sample_view === 'original' ? '目前顯示原始樣本，僅限有資料讀取資格的成員。' : '樣本值已遮蔽；欄位與驗證筆數可供核對。'}</p>}
       {preview && <><p>驗證筆數：{preview.row_count.toLocaleString()}{preview.preview_truncated ? '（下方僅顯示部分預覽）' : ''}</p><div className="table-wrap" tabIndex={0} aria-label="資料預覽"><table><thead><tr>{Object.keys(preview.preview[0] ?? {}).map(k => <th key={k}>{k}</th>)}</tr></thead><tbody>{preview.preview.map((row, index) => <tr key={index}>{Object.entries(row).map(([key, value]) => <td key={key}><code>{value === null ? 'NULL' : JSON.stringify(value)}</code></td>)}</tr>)}</tbody></table></div></>}
-      <div className="actions">{current.original_id && <a href={'/api' + base + '/uploads/' + current.id + '/download'}>下載保存的原檔</a>}
+      <div className="actions">{canReadData && current.original_id && <a href={'/api' + base + '/uploads/' + current.id + '/download'}>下載保存的原檔</a>}
         {editable && current.status === 'VALID' && <button className="primary" disabled={a.busy || !readiness || selection?.upload_id === current.id} onClick={() => void a.run(async () => {
           try { await send(base + '/sources/' + sourceId + '/active-upload', 'POST', { business_date: date, batch_code: batch, upload_id: current.id }, selection?.version ?? 0); a.setMessage('已選用此版本，沒有自動派工。') }
           finally { await refresh() }
