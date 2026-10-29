@@ -7,6 +7,7 @@ from app.access import authorize_environment, valid_actor
 from app.contracts import DomainError, canonical, digest
 from app.design_contract import Design
 from app.design_evaluation import normalize
+from app.evaluation_runner import evaluator_digest
 from app.events import emit
 from app.testset_contract import ExpectedRows, TestPlan
 
@@ -93,8 +94,14 @@ def context(conn,project_id,job_id,revision_id,environment_id):
               'requirement_revision_id':str(design['requirement_revision_id']),'environment_id':str(environment_id),'mode':env['mode']}
     confirmation=conn.execute('SELECT * FROM oracle_confirmations WHERE testset_revision_id=%s AND environment_id=%s',
                               (row['id'],environment_id)).fetchone()
-    return {'snapshot':snapshot,'fingerprint':digest(snapshot),'blocking_reasons':binding_reasons(conn,row),
-            'confirmation':confirmation,'evaluation_status':'NOT_RUN'}
+    reasons=binding_reasons(conn,row)
+    latest=conn.execute('''SELECT id,status,evaluator_digest FROM evaluation_receipts
+        WHERE testset_revision_id=%s AND environment_id=%s ORDER BY created_at DESC,id DESC LIMIT 1''',
+        (row['id'],environment_id)).fetchone()
+    status='NOT_RUN' if not latest else ('STALE' if reasons or latest['evaluator_digest']!=evaluator_digest() else latest['status'])
+    return {'snapshot':snapshot,'fingerprint':digest(snapshot),'blocking_reasons':reasons,
+            'confirmation':confirmation,'evaluation_status':status,
+            'latest_evaluation_id':latest['id'] if latest else None}
 
 
 def confirm(conn,actor,project_id,job_id,revision_id,environment_id,fingerprint,etag):
