@@ -47,10 +47,12 @@ image-build:
     - docker build --pull=false -t "etl-ai-api:$CI_COMMIT_SHA" backend
     - docker build --pull=false -t "etl-ai-web:$CI_COMMIT_SHA" frontend
     - docker build --pull=false -f backend/Dockerfile.model -t "etl-ai-model:$CI_COMMIT_SHA" backend
+    - docker build --pull=false -t "etl-ai-proxy:$CI_COMMIT_SHA" proxy
     - apk add --no-cache 'python3=3.14.10-r1'
     - python3 scripts/check_model_isolation.py
     - python3 scripts/test_model_socket_mount.py "etl-ai-model:$CI_COMMIT_SHA" "etl-ai-api:$CI_COMMIT_SHA"
+    - python3 scripts/test_proxy_policy.py "etl-ai-proxy:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA"
     - docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "etl-ai-model:$CI_COMMIT_SHA" sh -c 'codex --version && python -c "import app.ai_model_service; import app.ai_gateway"'
     - sh scripts/test_parser_runtime.sh "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA"
-    - sh scripts/check_images.sh "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA"
-    - docker image inspect "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA" --format '{{index .RepoTags 0}} {{.Id}}'
+    - sh scripts/check_images.sh "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA" "etl-ai-proxy:$CI_COMMIT_SHA"
+    - docker image inspect "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA" "etl-ai-proxy:$CI_COMMIT_SHA" --format '{{index .RepoTags 0}} {{.Id}}'

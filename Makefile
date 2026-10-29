@@ -3,7 +3,7 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME) -f compose.yaml
 PYTHON_IMAGE := python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
 BACKEND_RUN := docker run --rm --network host -v $(CURDIR)/backend:/work/backend:Z -v $(CURDIR)/scripts:/work/scripts:ro,z -v $(CURDIR)/contracts:/work/contracts:ro,z -w /work $(PYTHON_IMAGE)
 
-.PHONY: preflight check test-p1 build build-model test-model-boundary deploy-trial smoke-p1 backup-verify rollback-trial
+.PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy deploy-trial smoke-p1 backup-verify rollback-trial
 
 preflight:
 	python3 scripts/preflight.py
@@ -23,6 +23,12 @@ build:
 
 build-model:
 	docker build --pull=false -f backend/Dockerfile.model -t etl-ai-model:$(or $(ETL_AI_IMAGE_TAG),local) backend
+
+build-proxy:
+	docker build --pull=false -t etl-ai-proxy:$(or $(ETL_AI_IMAGE_TAG),local) proxy
+
+test-proxy-policy:
+	python3 scripts/test_proxy_policy.py etl-ai-proxy:$(or $(ETL_AI_IMAGE_TAG),local) etl-ai-model:$(or $(ETL_AI_IMAGE_TAG),local)
 
 test-model-boundary:
 	python3 scripts/test_model_socket_mount.py etl-ai-model:$(or $(ETL_AI_IMAGE_TAG),local) etl-ai-api:$(or $(ETL_AI_IMAGE_TAG),local)
