@@ -1,0 +1,26 @@
+FROM python:3.12-alpine@sha256:5789aa194f757888f41fa3d48e14b6feaa1b57c0af0b56fcb1372d6474d3bff0
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
+WORKDIR /app
+
+# OpenAI Codex 0.162.1 official x86_64 musl release, pinned to its published SHA-256.
+ADD --checksum=sha256:a676f5722aae0d86cbe3764332f08eab1fdd89dc0a300b3ad4ffbf48611fa3e3 \
+    https://github.com/openai/codex/releases/download/rust-v0.162.1/codex-package-x86_64-unknown-linux-musl.tar.gz \
+    /tmp/codex-package.tar.gz
+RUN mkdir -p /opt/codex && tar -xzf /tmp/codex-package.tar.gz -C /opt/codex \
+    && rm /tmp/codex-package.tar.gz \
+    && test "$(/opt/codex/bin/codex --version)" = 'codex-cli 0.162.1' \
+    && ln -s /opt/codex/bin/codex /usr/local/bin/codex
+
+COPY requirements.lock /app/requirements.lock
+RUN pip install --no-cache-dir -r /app/requirements.lock \
+    && addgroup -S -g 10001 etl-ai \
+    && adduser -S -D -H -u 10001 -G etl-ai etl-ai \
+    && mkdir -p /var/lib/etl-ai-model/codex-home /var/lib/etl-ai-model/work /run/etl-ai-model \
+    && chown -R 10001:10001 /var/lib/etl-ai-model /run/etl-ai-model \
+    && chmod 0700 /var/lib/etl-ai-model/codex-home /var/lib/etl-ai-model/work /run/etl-ai-model
+
+# The model image has no database module, API server, original-file parser or credentials.
+COPY app/__init__.py app/ai_gateway.py app/ai_transport.py app/ai_model_service.py app/contracts.py /app/app/
+USER 10001:10001
+CMD ["python", "-m", "app.ai_model_service"]

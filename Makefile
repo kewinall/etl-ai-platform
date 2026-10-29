@@ -3,7 +3,7 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME) -f compose.yaml
 PYTHON_IMAGE := python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
 BACKEND_RUN := docker run --rm --network host -v $(CURDIR)/backend:/work/backend:Z -v $(CURDIR)/scripts:/work/scripts:ro,z -v $(CURDIR)/contracts:/work/contracts:ro,z -w /work $(PYTHON_IMAGE)
 
-.PHONY: preflight check test-p1 build deploy-trial smoke-p1 backup-verify rollback-trial
+.PHONY: preflight check test-p1 build build-model deploy-trial smoke-p1 backup-verify rollback-trial
 
 preflight:
 	python3 scripts/preflight.py
@@ -19,6 +19,9 @@ test-p1:
 
 build:
 	$(COMPOSE) build --pull=false
+
+build-model:
+	docker build --pull=false -f backend/Dockerfile.model -t etl-ai-model:$(or $(ETL_AI_IMAGE_TAG),local) backend
 
 deploy-trial:
 	python3 scripts/trial_ops.py deploy --release "$(RELEASE)"
