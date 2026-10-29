@@ -11,12 +11,15 @@ from pathlib import Path
 HEARTBEAT_SECONDS=10
 
 
-def run_parse(original,contract,digest,size,scratch,heartbeat=lambda:True,timeout=900):
+def run_parse(original,contract,digest,size,scratch,heartbeat=lambda:True,timeout=900,mode='validate'):
+    if mode not in {'validate','discover'}:
+        raise ValueError('invalid parser mode')
     Path(scratch).mkdir(parents=True,exist_ok=True,mode=0o700)
     with tempfile.TemporaryDirectory(prefix='parse-',dir=scratch) as directory:
         directory=Path(directory).resolve()
         config=directory/'input.json'; output=directory/'result.json'
-        raw=json.dumps({'original':str(Path(original).resolve()),'contract':contract,'digest':digest,'bytes':size},ensure_ascii=False,separators=(',',':')).encode()
+        raw=json.dumps({'original':str(Path(original).resolve()),'contract':contract,'digest':digest,
+                        'bytes':size,'mode':mode},ensure_ascii=False,separators=(',',':')).encode()
         if len(raw)>32*1024**2:
             return {'valid':False,'code':'PARSER_CONFIG_LIMIT'}
         config.write_bytes(raw)

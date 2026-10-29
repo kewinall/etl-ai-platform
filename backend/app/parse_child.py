@@ -8,6 +8,7 @@ from app.contracts import DomainError
 from app.parser_limits import restrict
 from app.source_contracts import ContractInput
 from app.source_csv import inspect_csv
+from app.source_discovery import discover
 from app.source_types import SourceField
 from app.source_xlsx import inspect_xlsx
 
@@ -27,14 +28,23 @@ def main():
         output.write_text(json.dumps({'valid':False,'code':'PARSER_ISOLATION_UNAVAILABLE'}))
         return
     try:
-        contract=ContractInput.model_validate(config['contract'])
-        fields=[SourceField(**f.model_dump()) for f in contract.fields]
         with open(config['original'],'rb') as stream:
-            if contract.format=='CSV':
-                result=inspect_csv(stream,fields)
+            if config.get('mode','validate')=='discover':
+                request=config['contract']
+                if not isinstance(request,dict) or set(request)-{'format','sheet_name','header_row'}:
+                    raise ValueError('invalid discovery config')
+                result=discover(stream,request.get('format'),sheet_name=request.get('sheet_name'),
+                                header_row=request.get('header_row',1))
+            elif config.get('mode','validate')=='validate':
+                contract=ContractInput.model_validate(config['contract'])
+                fields=[SourceField(**f.model_dump()) for f in contract.fields]
+                if contract.format=='CSV':
+                    result=inspect_csv(stream,fields)
+                else:
+                    result=inspect_xlsx(stream,fields,sheet_name=contract.sheet_name,
+                                        header_row=contract.header_row,last_row=contract.last_row)
             else:
-                result=inspect_xlsx(stream,fields,sheet_name=contract.sheet_name,
-                                    header_row=contract.header_row,last_row=contract.last_row)
+                raise ValueError('invalid parser mode')
         if result['digest']!=config['digest'] or result['bytes']!=config['bytes']:
             raise DomainError(409,'UPLOAD_INTEGRITY','原始檔摘要或大小不符。')
         response={'valid':True,'result':result,'isolation':isolation}
