@@ -23,6 +23,7 @@ from app.queue_api import router as queue_router
 from app.review_api import router as review_router
 from app.revision_api import router as revision_router
 from app.source_api import router as source_router
+from app.testset_api import router as testset_router
 from app.todos import router as todo_router
 from app.upload_api import router as upload_router
 
@@ -33,6 +34,7 @@ app.add_exception_handler(DomainError, domain_error)
 app.include_router(auth_router)
 app.include_router(active_source_router)
 app.include_router(design_router)
+app.include_router(testset_router)
 app.include_router(revision_router)
 app.include_router(queue_router)
 app.include_router(review_router)
