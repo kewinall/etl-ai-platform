@@ -10,12 +10,19 @@ cleanup() {
         docker rm -f "$drill-worker" "$drill-db" >/dev/null 2>&1 || true
         docker network rm "$drill" >/dev/null 2>&1 || true
         docker volume rm "$drill-db" "$drill-artifacts" "$drill-scratch" >/dev/null 2>&1 || true
+        docker image rm "$drill-helper" >/dev/null 2>&1 || true
     else
         docker stop "$drill-worker" "$drill-db" >/dev/null 2>&1 || true
         printf 'FAILED: retained isolated drill resources %s\n' "$drill"
     fi
 }
 trap cleanup EXIT
+# Stream build context: CI /builds paths are not host bind-mount paths.
+docker build --pull=false -t "$drill-helper" -f - . <<EOF
+FROM $api_image
+COPY scripts /drills
+ENV PYTHONPATH=/app
+EOF
 docker network create --internal "$drill" >/dev/null
 for suffix in db artifacts scratch; do docker volume create "$drill-$suffix" >/dev/null; done
 docker run --rm --network none --user 0:0 -v "$drill-artifacts:/artifacts" -v "$drill-scratch:/scratch" \
@@ -30,9 +37,9 @@ wait_db() {
 }
 fixture() {
     docker run --rm -i --network "$drill" --memory 768m --user 10001:10001 \
-        -v "$PWD/scripts:/drills:ro" -v "$drill-artifacts:/var/lib/etl-ai/artifacts" \
+        -v "$drill-artifacts:/var/lib/etl-ai/artifacts" \
         -e ETL_AI_DATABASE_URL=postgresql://postgres@db/parser_drill -e PYTHONPATH=/app \
-        "$api_image" python /drills/parser_drill_fixture.py "$@"
+        "$drill-helper" python /drills/parser_drill_fixture.py "$@"
 }
 wait_status() {
     wanted=$1; limit=$2; i=0

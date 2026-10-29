@@ -8,6 +8,8 @@ sh scripts/test_parser_runtime.sh etl-ai-api:<full-commit> etl-ai-db:<full-commi
 
 The script creates a unique internal network, synthetic trust-auth PostgreSQL database and independent DB/artifact/scratch volumes. It publishes no ports and does not read or replace the current trial deployment record. Success removes only this drill's resources; failure stops its containers and retains its volumes for diagnosis.
 
+Fixture scripts are copied into a temporary helper image through build context. No host bind of the Runner checkout is assumed. CI25 initially failed because `/builds` in the job container was not a Docker-host path; its failed drill112 resources were stopped and retained. The helper-image correction must pass a subsequent same-commit pipeline.
+
 The parser runs the actual API image with production service resource/security settings. Docker inspection verifies nonroot identity, 2GiB/1CPU/32-pid limits, read-only root/originals, separate writable scratch, dropped capabilities and no published ports.
 
 ## Assertions
