@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError, type Context, type Environment, type Job, type Revision } from './api'
+import { RequirementsForm } from './RequirementsForm'
+import { SourceContracts } from './SourceContracts'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
 export type Buffer = { text: string; version: number; dirty: boolean }
@@ -73,17 +75,20 @@ function Editor({ base, jobId, context, environment, active, buffer, onBuffer, o
       throw e
     }
   }
+  let formSpec: Record<string, unknown> | null = null
+  try { formSpec = parsed() } catch { /* Preserve invalid advanced JSON for repair. */ }
   return <section className="panel"><div className="page-head"><div><h2>{job?.name ?? '載入作業…'}</h2><div className="meta"><span>伺服器 v{job?.version ?? '—'}</span><span>編輯基準 v{body.version}</span><span>{body.dirty ? '有未送出內容' : '已同步基準'}</span></div></div><button disabled={a.busy} onClick={() => void a.run(refresh)}>核對最新版本</button></div>
     <ErrorBox error={a.error}/>{a.message && <p className="notice" role="status">{a.message}</p>}
     {stale && <div className="notice" role="alert">已有較新修訂。您的內容仍保留，請先比對並完成合併，再採用最新基準版本。<div className="actions"><button onClick={() => onBuffer({ ...body, version: job!.version, dirty: true })}>我已核對，採用最新基準</button></div></div>}
-    <Field label="需求規格 JSON"><textarea className="mono" rows={14} spellCheck={false} readOnly={!editable} disabled={!job || a.busy} value={body.text} onChange={e => onBuffer({ ...body, text: e.target.value, dirty: true })}/></Field>
-    <p className="muted fine">requirements：需求說明；sources：來源名稱與 fields 欄名；target：目標說明。精確小數使用字串。P2 才提供完整設計表單。</p>
+    {formSpec ? <RequirementsForm value={formSpec} disabled={!editable || !job || a.busy} onChange={spec => onBuffer({ ...body, text: JSON.stringify(spec, null, 2), dirty: true })}/> : <p className="notice" role="alert">進階 JSON 尚未完成，原文仍保留。請修正後再使用需求表單。</p>}
+    <details><summary>進階：需求規格 JSON</summary><Field label="需求規格 JSON"><textarea className="mono" rows={14} spellCheck={false} readOnly={!editable} disabled={!job || a.busy} value={body.text} onChange={e => onBuffer({ ...body, text: e.target.value, dirty: true })}/></Field></details>
     {editable && <div className="actions"><button className="primary" disabled={a.busy || !job} onClick={() => void a.run(save)}>保存新修訂</button><button disabled={a.busy || !job} onClick={() => void a.run(async () => { await send(path + '/drafts', 'POST', { base_version: `"${body.version}"`, spec: parsed() }); await refresh(); a.setMessage('個人草稿已保存。') })}>保存個人草稿</button></div>}
     <details><summary>個人草稿（{drafts.length}）</summary>{drafts.map(d => <div className="actions" key={d.id}><span>{new Date(d.created_at).toLocaleString()} · 基準 {d.base_version}</span><button onClick={() => onBuffer({ text: JSON.stringify(d.spec, null, 2), version: Number(d.base_version.replaceAll('"', '')), dirty: true })}>載入此草稿</button></div>)}</details>
     <details><summary>修訂歷史與差異（{revisions.length}）</summary>
       {revisions.map(r => <details key={r.id}><summary>v{r.number} · {r.digest.slice(0, 12)}</summary><pre>{JSON.stringify(r.spec, null, 2)}</pre></details>)}
       {revisions.length > 1 && <><Field label="選擇比較的舊版本"><select value={older} onChange={e => setOlder(e.target.value)}><option value="">請選擇</option>{revisions.slice(1).map(r => <option key={r.id} value={r.id}>v{r.number}</option>)}</select></Field><button disabled={!older || a.busy} onClick={() => void a.run(async () => setDifference(await api(path + '/diff?before=' + older + '&after=' + revisions[0].id)))}>比較與最新版的差異</button>{difference !== null && <pre>{JSON.stringify(difference, null, 2)}</pre>}</>}
     </details><hr/>
+    <SourceContracts base={base} jobId={jobId} editable={editable} active={active} onUse={sources => { void a.run(async () => { onBuffer({ ...body, text: JSON.stringify({ ...parsed(), sources }, null, 2), dirty: true }); a.setMessage('來源說明已更新，請保存新修訂。') }) }}/><hr/>
     <h3>S2 需求審核</h3><p className="muted">送審綁定已保存修訂與目前環境，未保存的編輯內容不會送審。</p>
     {job?.head_revision_id && editable ? <>
       <Field label="新增需求證據內容"><textarea value={proof} onChange={e => setProof(e.target.value)} placeholder="記錄需求、來源用途、目標與核對依據"/></Field>
