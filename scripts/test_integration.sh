@@ -7,7 +7,7 @@ cleanup() {
     docker rm -f "$run_id-test" "$run_id-db" >/dev/null 2>&1 || true
     docker network rm "$run_id" >/dev/null 2>&1 || true
     docker volume rm "$run_id-blobs" "$run_id-restored-blobs" >/dev/null 2>&1 || true
-    rm -f "/tmp/$run_id.dump"
+    rm -f "/tmp/$run_id.dump" "/tmp/$run_id.artifacts.tar"
 }
 trap cleanup EXIT INT TERM
 # Build before entering an isolated, no-egress test network.
@@ -34,6 +34,12 @@ docker run --rm --name "$run_id-test" --network "$run_id" --memory 768m --user 1
 recovery_before=$(docker run --rm --network "$run_id" --memory 768m --user 10001:10001 \
     -v "$run_id-blobs:/tmp/artifacts" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
     -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" python tests/parser_recovery_fixture.py seed)
+# Verify the same nonempty source/intake artifact hierarchy with the operator's
+# actual backup archive contract before copying to an independent volume.
+docker run --rm --network none --user 10001:10001 -v "$run_id-blobs:/artifacts:ro" \
+    "$run_id-test" tar cf - -C /artifacts . > "/tmp/$run_id.artifacts.tar"
+python3 -c 'import sys; sys.path.insert(0,"scripts"); from trial_recovery import validate_artifact_tar; validate_artifact_tar(sys.argv[1])' "/tmp/$run_id.artifacts.tar"
+printf '%s\n' 'Nonempty source and intake backup archive paths PASS'
 # Restore into a new DB, verify schema/content fingerprints and idempotent migration.
 docker exec "$run_id-db" pg_dump -U postgres -Fc etl_ai_test > "/tmp/$run_id.dump"
 docker exec "$run_id-db" createdb -U postgres etl_ai_restored

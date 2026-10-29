@@ -97,6 +97,21 @@ def test_source_archive_paths_require_exact_uuid_hierarchy(tmp_path):
                 recovery.validate_artifact_tar(path)
 
 
+def test_intake_archive_paths_require_exact_uuid_hierarchy(tmp_path):
+    good='intakes/'+'/'.join(str(uuid4()) for _ in range(4))
+    for name,valid in [(good,True),(good+'/extra',False),(good.rsplit('/',1)[0],False),
+                       ('intakes/../../escape',False),(good.rsplit('/',1)[0]+'/name.csv',False)]:
+        path=tmp_path/'intake.tar'
+        with tarfile.open(path,'w') as archive:
+            item=tarfile.TarInfo(name); item.size=3
+            archive.addfile(item,io.BytesIO(b'abc'))
+        if valid:
+            recovery.validate_artifact_tar(path)
+        else:
+            with pytest.raises(RuntimeError):
+                recovery.validate_artifact_tar(path)
+
+
 def test_bundle_requires_exact_regular_members(tmp_path):
     path = tmp_path/'bundle.tar'
     names = ['database.dump','artifacts.tar','db_password','identity_key','manifest.json']

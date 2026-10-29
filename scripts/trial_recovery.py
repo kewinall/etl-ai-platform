@@ -72,11 +72,11 @@ def validate_artifact_tar(path):
     with tarfile.open(path,'r') as archive:
         for member in archive:
             parts = PurePosixPath(member.name).parts
-            source = bool(parts and parts[0]=='sources')
-            depth = 6 if source else 2
+            prefix = parts[0] if parts else ''
+            depth = {'sources':6,'intakes':5}.get(prefix,2)
             if member.name.startswith('/') or '..' in parts or not (member.isfile() or member.isdir()) or len(parts)>depth:
                 raise RuntimeError('unsafe artifact archive member')
-            for part in (parts[1:] if source else parts):
+            for part in (parts[1:] if prefix in {'sources','intakes'} else parts):
                 try:
                     if str(UUID(part))!=part:
                         raise ValueError('noncanonical UUID')
