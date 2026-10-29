@@ -27,13 +27,13 @@ docker network create "$run_id-edge" >/dev/null
 docker run -d --name "$run_id-db" --network "$run_id" --network-alias db --memory 768m \
     --tmpfs /var/lib/postgresql/data:rw,size=512m -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=etl_ai_test "$run_id-db" >/dev/null
 i=0
-until docker exec "$run_id-db" pg_isready -U postgres -d etl_ai_test >/dev/null; do i=$((i+1)); test "$i" -lt 30; sleep 1; done
+until docker exec "$run_id-db" pg_isready -U postgres -d etl_ai_test >/dev/null; do i=$((i+1)); if test "$i" -ge 30; then docker logs "$run_id-db"; exit 1; fi; sleep 1; done
 docker run -d --name "$run_id-api" --network "$run_id" --network-alias api --memory 384m \
     -v "$run_id-artifacts:/tmp/artifacts" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test -e ETL_AI_MODE=trial_http \
     -e ETL_AI_ORIGIN="$origin" -e ETL_AI_IDENTITY_KEY_FILE=/tmp/identity_key -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts \
     "$run_id-api" sh -c 'python -m app.migrate && python -c "import os; from pathlib import Path; Path(\"/tmp/identity_key\").write_bytes(os.urandom(32))" && uvicorn app.main:app --host 0.0.0.0 --port 8000' >/dev/null
 i=0
-until docker exec "$run_id-api" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/api/health/live")' >/dev/null 2>&1; do i=$((i+1)); test "$i" -lt 30; sleep 1; done
+until docker exec "$run_id-api" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/api/health/live")' >/dev/null 2>&1; do i=$((i+1)); if test "$i" -ge 30; then docker logs "$run_id-api"; docker logs "$run_id-db"; exit 1; fi; sleep 1; done
 docker exec -d "$run_id-api" python -m app.events
 docker run -d --name "$run_id-parser" --network "$run_id" --memory 2g --cpus 1 --pids-limit 32 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     -v "$run_id-artifacts:/var/lib/etl-ai/artifacts:ro" -v "$run_id-scratch:/var/lib/etl-ai/parser-scratch" \

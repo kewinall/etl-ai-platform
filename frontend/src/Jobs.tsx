@@ -1,3 +1,4 @@
+import { TestsetEditor } from './TestsetEditor'
 import { DesignEditor } from './DesignEditor'
 import { DesignPreview, type DesignVersion } from './DesignPreview'
 import { useEffect, useState } from 'react'
@@ -29,13 +30,13 @@ export function Jobs({ base, context, environment, active, buffers, setBuffer }:
       <Field label="新增作業名稱"><input required maxLength={200} value={name} onChange={e => setName(e.target.value)}/></Field><button className="primary" disabled={a.busy}>建立作業</button>
     </form>}
     <div className="split"><aside className="panel"><h2>作業清單</h2><div className="stack job-list">{jobs.map(j => <button className="job-button" key={j.id} aria-pressed={selected === j.id} onClick={() => setSelected(j.id)}>{j.name}<small className="muted"> · v{j.version}</small></button>)}</div>{!jobs.length && <Empty>尚無作業。</Empty>}</aside>
-      {selected ? <Editor key={base + selected} base={base} jobId={selected} context={context} environment={environment} active={active} buffer={buffers[base + selected]} onBuffer={b => setBuffer(base + selected, b)} designBuffer={buffers[base + selected + ':design']} onDesignBuffer={b => setBuffer(base + selected + ':design', b)} onSaved={refresh}/> : <Empty>選擇或建立一個作業以開始。</Empty>}
+      {selected ? <Editor key={base + selected} base={base} jobId={selected} context={context} environment={environment} active={active} buffer={buffers[base + selected]} onBuffer={b => setBuffer(base + selected, b)} designBuffer={buffers[base + selected + ':design']} onDesignBuffer={b => setBuffer(base + selected + ':design', b)} testsetBuffer={buffers[base + selected + ':testset']} onTestsetBuffer={b => setBuffer(base + selected + ':testset', b)} onSaved={refresh}/> : <Empty>選擇或建立一個作業以開始。</Empty>}
     </div></>
 }
 
-function Editor({ base, jobId, context, environment, active, buffer, onBuffer, designBuffer, onDesignBuffer, onSaved }: {
+function Editor({ base, jobId, context, environment, active, buffer, onBuffer, designBuffer, onDesignBuffer, testsetBuffer, onTestsetBuffer, onSaved }: {
   base: string; jobId: string; context: Context; environment: Environment | undefined; active: boolean;
-  buffer: Buffer | undefined; onBuffer: (b: Buffer) => void; designBuffer: Buffer | undefined; onDesignBuffer: (b: Buffer) => void; onSaved: () => Promise<void>
+  buffer: Buffer | undefined; onBuffer: (b: Buffer) => void; designBuffer: Buffer | undefined; onDesignBuffer: (b: Buffer) => void; testsetBuffer: Buffer | undefined; onTestsetBuffer: (b: Buffer) => void; onSaved: () => Promise<void>
 }) {
   const path = base + '/jobs/' + jobId
   const [job, setJob] = useState<Job | null>(null)
@@ -111,6 +112,6 @@ function Editor({ base, jobId, context, environment, active, buffer, onBuffer, d
     {!designState.ready && <p className="notice">尚不能送出設計審核：{({ ENVIRONMENT_REQUIRED: '請先選擇環境', DESIGN_REQUIRED: '請先保存設計', REQUIREMENTS_REQUIRED: '請先保存需求', REQUIREMENTS_APPROVAL_REQUIRED: '請先完成目前環境的 S2 需求核准', DESIGN_CONTEXT_CHANGED: '設計或來源基準已變更，請更新設計', REQUIREMENTS_APPROVAL_STALE: '需求核准證據已變更，請重新核對' } as Record<string, string>)[designState.blocking_reason ?? ''] ?? designState.blocking_reason}</p>}
     {editable && <><Field label="設計審核人"><select value={reviewer} onChange={e => setReviewer(e.target.value)}><option value="">選擇合格審核人</option>{context.members.filter(m => m.roles.includes('reviewer') && m.eligible_roles.includes('reviewer') && context.grants.some(g => g.user_id === m.user_id && g.environment_id === environment?.id && g.actions.includes('review'))).map(m => <option key={m.user_id} value={m.user_id}>{m.username}</option>)}</select></Field>
       <button disabled={a.busy || !designState.ready || !design || !environment || !reviewer || body.dirty || stale} onClick={() => void a.run(async () => { await send(path + '/reviews', 'POST', { revision_id: job!.head_revision_id, environment_id: environment!.id, stage: 3, design_revision_id: design!.id, evidence: [], reviewer_id: reviewer }); await refresh(); a.setMessage('設計已送審，請到審核中心核對。') })}>送出設計審核</button></>}
-    <hr/><div className="stage-list">{stages.map(s => <span key={s.stage} className={'stage ' + (!s.ready ? 'blocked' : '')}>{s.stage} {s.name}{!s.ready ? ' · 未就緒' : s.reviews.some(r => r.status === 'APPROVED') ? ' · 已核准' : s.reviews.some(r => r.status === 'PENDING') ? ' · 待審核' : ''}</span>)}</div>
+    <hr/><TestsetEditor path={path} designId={design?.id} designDirty={body.dirty || !!designBuffer?.dirty} environment={environment} editable={editable} canReview={context.roles.includes('reviewer')} active={active} buffer={testsetBuffer} onBuffer={onTestsetBuffer}/><hr/><div className="stage-list">{stages.map(s => <span key={s.stage} className={'stage ' + (!s.ready ? 'blocked' : '')}>{s.stage} {s.name}{!s.ready ? ' · 未就緒' : s.reviews.some(r => r.status === 'APPROVED') ? ' · 已核准' : s.reviews.some(r => r.status === 'PENDING') ? ' · 待審核' : ''}</span>)}</div>
   </section>
 }
