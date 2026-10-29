@@ -59,8 +59,10 @@ def manifest():
             if path.stat().st_size!=row['size_bytes'] or hasher.hexdigest()!=row['digest']:
                 raise RuntimeError('artifact integrity mismatch')
             blobs.append({'project_id':str(row['project_id']),'id':str(row['id']),'sha256':row['digest'],'bytes':row['size_bytes']})
+        from app.uploads import storage_manifest
+        source_blobs=storage_manifest(conn)
         return {'schema':{r['name']:r['digest'] for r in conn.execute('SELECT name,digest FROM schema_migrations')},
-                'tables':tables,'sequences':sequences,'artifacts':blobs}
+                'tables':tables,'sequences':sequences,'artifacts':blobs,'source_blobs':source_blobs}
 
 
 def pause():

@@ -35,7 +35,8 @@ def current_actor(request: Request) -> Actor:
         if not row or row['mode'] != os.environ.get('ETL_AI_MODE','production') or not row['active'] or row['revoked_at'] or not row['absolute_valid'] or not row['idle_valid'] or row['auth_version'] != row['current_version']:
             raise DomainError(401, 'SESSION_EXPIRED', '登入已失效，請重新登入。')
         if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
-            origin_guard(request)
+            binary = request.method=='PUT' and getattr(request.scope.get('route'),'path',None)=='/api/projects/{project_id}/uploads/{upload_id}/chunks/{offset}'
+            origin_guard(request,'application/octet-stream' if binary else 'application/json')
             csrf = request.headers.get('x-csrf-token', '')
             if not csrf or not secrets.compare_digest(token_digest(csrf), row['csrf_digest']):
                 raise DomainError(403, 'CSRF_DENIED', '請重新載入頁面再操作。')

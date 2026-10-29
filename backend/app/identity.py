@@ -17,7 +17,7 @@ from app.db import connect
 
 HASHER = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 DUMMY_HASH = HASHER.hash(secrets.token_urlsafe(32))
-ROLES = {'viewer', 'editor', 'reviewer', 'operator', 'project_admin'}
+ROLES = {'viewer', 'editor', 'reviewer', 'operator', 'project_admin', 'source_owner'}
 
 
 def token_digest(raw):
@@ -38,7 +38,7 @@ def audit(conn, actor_id, subject_id, action, detail=None):
                  (uuid4(), actor_id, subject_id, action, Jsonb(detail or {})))
 
 
-def origin_guard(request):
+def origin_guard(request, media_type='application/json'):
     origin = os.environ.get('ETL_AI_ORIGIN', 'http://192.168.88.150:18443')
     mode = os.environ.get('ETL_AI_MODE', 'production')
     if mode != 'trial_http' and (not origin.startswith('https://') or
@@ -46,8 +46,9 @@ def origin_guard(request):
         raise DomainError(403, 'HTTPS_REQUIRED', '正式模式必須使用HTTPS。')
     if request.headers.get('origin') != origin:
         raise DomainError(403, 'ORIGIN_DENIED', '請由平台原始頁面送出。')
-    if not request.headers.get('content-type', '').startswith('application/json'):
-        raise DomainError(415, 'JSON_REQUIRED', '僅接受JSON請求。')
+    if request.headers.get('content-type', '').split(';',1)[0].strip().lower()!=media_type:
+        raise DomainError(415, 'JSON_REQUIRED' if media_type=='application/json' else 'BINARY_REQUIRED',
+                          '請使用此端點指定的內容型別。')
 
 
 def issue_token(conn, user_id, kind, raw=None):

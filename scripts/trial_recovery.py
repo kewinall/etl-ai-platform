@@ -71,15 +71,17 @@ def validate_artifact_tar(path):
     with tarfile.open(path,'r') as archive:
         for member in archive:
             parts = PurePosixPath(member.name).parts
-            if member.name.startswith('/') or '..' in parts or not (member.isfile() or member.isdir()) or len(parts)>2:
+            source = bool(parts and parts[0]=='sources')
+            depth = 6 if source else 2
+            if member.name.startswith('/') or '..' in parts or not (member.isfile() or member.isdir()) or len(parts)>depth:
                 raise RuntimeError('unsafe artifact archive member')
-            for part in parts:
+            for part in (parts[1:] if source else parts):
                 try:
                     if str(UUID(part))!=part:
                         raise ValueError('noncanonical UUID')
                 except ValueError:
                     raise RuntimeError('artifact storage path is not UUID based') from None
-            if member.isfile() and len(parts)!=2:
+            if member.isfile() and len(parts)!=depth:
                 raise RuntimeError('artifact file outside project/id path')
 
 

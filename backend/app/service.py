@@ -12,12 +12,12 @@ from app.db import connect
 from app.events import emit
 
 
-def command(actor, project_id, key, payload, action):
+def command(actor, project_id, key, payload, action, *, roles=None):
     if not key or not 1 <= len(key) <= 128:
         raise DomainError(422, "IDEMPOTENCY_KEY_REQUIRED", "請提供1–128字元的冪等鍵。")
     fingerprint = digest(payload)
     with connect() as conn:
-        authorize(conn, actor, project_id, write=True)
+        authorize(conn, actor, project_id, write=True, roles=roles)
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                      (f"{project_id}:{actor.id}:{key}",))
         old = conn.execute("""SELECT * FROM idempotency_results

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, type Context, type Environment, type Member, type User } from './api'
 import { ErrorBox, Field, useAction, useCommand } from './ui'
 
-const roleNames: Record<string, string> = { viewer: '檢視', editor: '編輯', reviewer: '審核', operator: '操作', project_admin: '專案管理' }
+const roleNames: Record<string, string> = { viewer: '檢視', editor: '編輯', reviewer: '審核', operator: '操作', project_admin: '專案管理', source_owner: '資料提供者' }
 function Roles({ value, onChange, eligible = Object.keys(roleNames) }: { value: string[]; onChange: (roles: string[]) => void; eligible?: string[] }) {
   return <div className="checklist">{Object.entries(roleNames).map(([key, label]) => <label key={key}><input type="checkbox" disabled={!eligible.includes(key)} checked={value.includes(key)} onChange={e => onChange(e.target.checked ? [...value, key] : value.filter(r => r !== key))}/>{label}</label>)}</div>
 }

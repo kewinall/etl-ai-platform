@@ -6,12 +6,17 @@ pg="$run_id-db-image"
 cleanup() {
     docker rm -f "$run_id-test" "$run_id-db" >/dev/null 2>&1 || true
     docker network rm "$run_id" >/dev/null 2>&1 || true
+    docker volume rm "$run_id-blobs" "$run_id-restored-blobs" >/dev/null 2>&1 || true
     rm -f "/tmp/$run_id.dump"
 }
 trap cleanup EXIT INT TERM
 # Build before entering an isolated, no-egress test network.
 docker build -f backend/Dockerfile.test -t "$run_id-test" backend
 docker build -t "$pg" database
+docker volume create "$run_id-blobs" >/dev/null
+docker volume create "$run_id-restored-blobs" >/dev/null
+docker run --rm --network none -v "$run_id-blobs:/original" -v "$run_id-restored-blobs:/restored" \
+    "$run_id-test" sh -c 'chown 10001:10001 /original /restored && chmod 0700 /original /restored'
 # Synthetic, ephemeral test DB only; no published ports or persisted credentials.
 docker network create --internal "$run_id" >/dev/null
 docker run -d --name "$run_id-db" --network "$run_id" --network-alias db \
@@ -21,9 +26,10 @@ i=0
 until docker exec "$run_id-db" pg_isready -U postgres -d etl_ai_test >/dev/null; do
     i=$((i+1)); test "$i" -lt 30; sleep 1
 done
-docker run --rm --name "$run_id-test" --network "$run_id" --memory 768m \
+docker run --rm --name "$run_id-test" --network "$run_id" --memory 768m --user 10001:10001 \
+    -v "$run_id-blobs:/tmp/artifacts" \
     -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
-    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_reviews.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py
+    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_reviews.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py
 # Restore into a new DB, verify schema/content fingerprints and idempotent migration.
 docker exec "$run_id-db" pg_dump -U postgres -Fc etl_ai_test > "/tmp/$run_id.dump"
 docker exec "$run_id-db" createdb -U postgres etl_ai_restored
@@ -34,6 +40,17 @@ before=$(docker exec "$run_id-db" psql -U postgres -d etl_ai_test -Atc "SELECT m
 after=$(docker exec "$run_id-db" psql -U postgres -d etl_ai_restored -Atc "SELECT md5(string_agg(row_to_json(r)::text,'' ORDER BY id)) FROM revisions r")
 test -n "$before"
 test "$before" = "$after"
+docker run --rm --network none --user 10001:10001 -v "$run_id-blobs:/original:ro" -v "$run_id-restored-blobs:/restored" \
+    "$run_id-test" sh -c 'cd /original && tar cf - . | tar xf - -C /restored'
+before=$(docker run --rm --network "$run_id" --user 10001:10001 -v "$run_id-blobs:/tmp/artifacts:ro" \
+    -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts \
+    "$run_id-test" python -c 'import json; from app.db import connect; from app.uploads import storage_manifest; c=connect(); print(json.dumps(storage_manifest(c),sort_keys=True))')
+after=$(docker run --rm --network "$run_id" --user 10001:10001 -v "$run_id-restored-blobs:/tmp/artifacts:ro" \
+    -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_restored -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts \
+    "$run_id-test" python -c 'import json; from app.db import connect; from app.uploads import storage_manifest; c=connect(); print(json.dumps(storage_manifest(c),sort_keys=True))')
+test "$before" != '[]'
+test "$before" = "$after"
+printf '%s\n' 'Original source bytes and chunks restored to independent volume PASS'
 before=$(docker exec "$run_id-db" psql -U postgres -d etl_ai_test -Atc "SELECT md5(string_agg(row_to_json(r)::text,'' ORDER BY id)) FROM source_revisions r")
 after=$(docker exec "$run_id-db" psql -U postgres -d etl_ai_restored -Atc "SELECT md5(string_agg(row_to_json(r)::text,'' ORDER BY id)) FROM source_revisions r")
 test -n "$before"
