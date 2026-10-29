@@ -102,3 +102,38 @@ def test_infrastructure_failure_is_unknown_not_data_failure(review_project):
     assert parser_dispatch.finish(attempt,{'valid':False,'code':'PARSER_ISOLATION_UNAVAILABLE'})['status']=='UNKNOWN'
     assert c.get(route+'/validation').json()['receipt'] is None
     assert parser_dispatch.claim(uuid4()) is None
+
+
+def test_explicit_reconcile_requires_pause_stop_and_epoch_no_replay(review_project):
+    from app.parser_reconcile import reconcile
+    _a,c,_,base,job,_=review_project
+    with connect() as conn:
+        operator=conn.execute('SELECT id FROM users WHERE is_admin').fetchone()['id']
+    _,_,route=sealed(c,base,job)
+    attempt=parser_dispatch.claim(uuid4())['attempt']
+    parser_dispatch.finish(attempt,{'valid':False,'code':'PARSER_PROCESS_FAILED'})
+    proof=[{'project':'etl-ai-trial','service':'parser','running':False,'pid':0,'status':'exited','container':'synthetic-stopped'}]
+    with pytest.raises(DomainError) as caught:
+        reconcile(attempt['id'],attempt['epoch'],'Confirmed stopped by operator',proof,operator)
+    assert caught.value.code=='DISPATCH_PAUSE_REQUIRED'
+    ops_contract.pause()
+    for bad in ([],[{**proof[0],'running':True}],[{**proof[0],'pid':12}]):
+        with pytest.raises(DomainError):
+            reconcile(attempt['id'],attempt['epoch'],'Confirmed stopped by operator',bad,operator)
+    with pytest.raises(DomainError):
+        reconcile(attempt['id'],attempt['epoch']+1,'Confirmed stopped by operator',proof,operator)
+    result=reconcile(attempt['id'],attempt['epoch'],'Confirmed stopped by operator',proof,operator)
+    assert result['automatic_replay'] is False
+    assert c.get(route).json()['status']=='ABANDONED'
+    assert c.get(route+'/download').content==RAW
+    assert c.get(route+'/validation').json()['receipt'] is None
+    with pytest.raises(DomainError):
+        reconcile(attempt['id'],attempt['epoch'],'Confirmed stopped by operator',proof,operator)
+    with pytest.raises(DomainError):
+        parser_dispatch.finish(attempt,{'valid':False,'code':'CSV_INVALID'})
+    ops_contract.resume()
+    assert parser_dispatch.claim(uuid4()) is None
+    with connect() as conn:
+        audit=conn.execute("SELECT * FROM audit_events WHERE kind='parser_reconciled'").fetchall()
+        assert len(audit)==1 and audit[0]['actor_id']==operator
+        assert audit[0]['payload']['operator']=='local_host'
