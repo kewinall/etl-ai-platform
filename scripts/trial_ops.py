@@ -51,6 +51,16 @@ def resource_gate(additional_gib):
     print(run([sys.executable,'scripts/preflight.py'],env=env))
 
 
+def upgrade_memory_gib(previous, release):
+    """Reserve only newly added services plus a fixed upgrade margin."""
+    before = set(previous['release']['config']['services']) if previous else set()
+    after = set(release['config']['services'])
+    return ((1 if previous else 4)
+            + (2 if 'parser' in after-before else 0)
+            + (3 if 'ai-model' in after-before else 0)
+            + (0.5 if 'ai-proxy' in after-before else 0))
+
+
 def image_id(image):
     return run(['docker','image','inspect',image,'--format','{{.Id}}'])
 
@@ -299,9 +309,7 @@ def deploy(release_path):
     release = load(release_path)
     validate_release(release)
     previous = current() if (STATE/'current.json').exists() else None
-    resource_gate((1 if previous else 4)+(2 if 'parser' in release['config']['services'] else 0)
-                  +(3 if 'ai-model' in release['config']['services'] else 0)
-                  +(0.5 if 'ai-proxy' in release['config']['services'] else 0))
+    resource_gate(upgrade_memory_gib(previous,release))
     secret_dir = previous['secret_dir'] if previous else secret_copies(release)
     if previous:
         from trial_recovery import backup_verify

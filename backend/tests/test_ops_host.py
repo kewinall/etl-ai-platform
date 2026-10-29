@@ -43,6 +43,17 @@ def test_model_services_join_maintenance_barrier_without_changing_old_releases()
                                           'ai-model','ai-controller']
 
 
+def test_upgrade_memory_counts_only_new_services_and_keeps_margin():
+    previous={'release':{'config':{'services':dict.fromkeys(
+        ['db','api','outbox','parser','ai-model','ai-controller','web'])}}}
+    target={'config':{'services':dict.fromkeys(
+        ['db','api','outbox','parser','ai-proxy','ai-model','ai-controller','web'])}}
+    assert ops.upgrade_memory_gib(previous,target)==1.5
+    assert ops.upgrade_memory_gib(None,target)==9.5
+    p2={'release':{'config':{'services':dict.fromkeys(['db','api','outbox','parser','web'])}}}
+    assert ops.upgrade_memory_gib(p2,target)==4.5
+
+
 def test_new_parser_volume_is_separate_and_old_recovery_keeps_data(tmp_path,monkeypatch):
     monkeypatch.setattr(ops,'STATE',tmp_path)
     created=[]

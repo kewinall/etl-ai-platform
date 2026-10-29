@@ -4,6 +4,6 @@
 
 模型服務使用固定的 `ETL_AI_MODEL_PROXY=http://ai-proxy:3128`。登入狀態檢查與 Codex 子程序只收到經程式組裝的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`；不繼承主機的代理設定。其他代理值會在執行前拒絕。模型容器本身沒有直接對外網路，因此即使 CLI 不遵從代理，也不會繞過目的地限制。
 
-release 登錄要求同 commit CI 與 API、web、DB、model、proxy 五個固定映像 ID；維運暫停、備份、回復與煙霧測試涵蓋 Proxy。舊版 P2/P3 release 的服務集合仍可回復。預估新增記憶體按 Proxy 0.5 GiB 保守計入，主機剩餘記憶體與磁碟須通過既有門檻。
+release 登錄要求同 commit CI 與 API、web、DB、model、proxy 五個固定映像 ID；維運暫停、備份、回復與煙霧測試涵蓋 Proxy。舊版 P2/P3 release 的服務集合仍可回復。資源預估只把這次新加入的服務計入，並保留 1 GiB 升級餘裕；本次 P3 到 P3+Proxy 為 1.5 GiB。主機剩餘記憶體至少 3 GiB、磁碟至少 20 GiB 的門檻維持不變。
 
 本批完成後仍需使用專用 `CODEX_HOME` 以 device code 登入 ChatGPT 訂閱，並在合成資料上完成真實提案、固定模型及佇列/失聯驗證，才可標記 P3-01 通過；目前沒有公開 AI 提案 API。
