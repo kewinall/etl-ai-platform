@@ -3,7 +3,7 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME) -f compose.yaml
 PYTHON_IMAGE := python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
 BACKEND_RUN := docker run --rm --network host -v $(CURDIR)/backend:/work/backend:Z -v $(CURDIR)/scripts:/work/scripts:ro,z -v $(CURDIR)/contracts:/work/contracts:ro,z -w /work $(PYTHON_IMAGE)
 
-.PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy deploy-trial smoke-p1 smoke-p3-model backup-verify rollback-trial
+.PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy deploy-trial smoke-p1 smoke-p3-model smoke-p3-queue backup-verify rollback-trial
 
 preflight:
 	python3 scripts/preflight.py
@@ -41,6 +41,9 @@ smoke-p1:
 
 smoke-p3-model:
 	python3 scripts/smoke_p3_model.py
+
+smoke-p3-queue:
+	sh scripts/test_p3_live_queue.sh
 
 backup-verify:
 	python3 scripts/trial_ops.py backup
