@@ -17,6 +17,7 @@ SAFE_FAILURES = frozenset({
     'DEDICATED_CODEX_HOME_REQUIRED', 'AI_PRIVATE_DIRECTORY_REQUIRED',
     'MODEL_TIMEOUT_POLICY', 'MODEL_TIMEOUT', 'MODEL_INVOCATION_FAILED',
     'MODEL_OUTPUT_LIMIT', 'MODEL_OUTPUT_INVALID',
+    'MODEL_AUTH_REQUIRED',
 })
 USAGE_KEYS = frozenset({'input_tokens','cached_input_tokens','output_tokens','total_tokens'})
 

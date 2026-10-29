@@ -101,6 +101,19 @@ time.sleep(30)
     assert list(work.iterdir())==[]
 
 
+def test_controller_disconnect_kills_and_reaps_model_child(tmp_path):
+    home,work=directories(tmp_path)
+    marker=tmp_path/'started'
+    script=fake_cli(tmp_path,f'''import time
+open({str(marker)!r},'w').write('started')
+time.sleep(30)
+''')
+    with pytest.raises(GatewayError,match='MODEL_CANCELLED'):
+        run_codex(request(),model='fixed-test-model',codex_home=home,work_root=work,
+                  executable=script,cancelled=marker.exists)
+    assert list(work.iterdir())==[]
+
+
 def test_reject_default_home_and_unconfigured_model(tmp_path):
     home,work=directories(tmp_path)
     with pytest.raises(GatewayError,match='MODEL_NOT_CONFIGURED'):
@@ -117,4 +130,17 @@ with open(args[args.index('--output-last-message')+1],'w') as f: f.write('x'*1_0
 ''')
     with pytest.raises(GatewayError,match='MODEL_OUTPUT_LIMIT'):
         run_codex(request(),model='fixed-test-model',codex_home=home,work_root=work,executable=script)
+    assert list(work.iterdir())==[]
+
+
+def test_runaway_event_output_is_stopped_before_timeout(tmp_path):
+    home,work=directories(tmp_path)
+    script=fake_cli(tmp_path,'''import sys,time
+sys.stdout.write('x'*8_100_000)
+sys.stdout.flush()
+time.sleep(30)
+''')
+    with pytest.raises(GatewayError,match='MODEL_OUTPUT_LIMIT'):
+        run_codex(request(),model='fixed-test-model',codex_home=home,work_root=work,
+                  executable=script,timeout=10)
     assert list(work.iterdir())==[]

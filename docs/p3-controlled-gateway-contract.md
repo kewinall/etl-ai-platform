@@ -33,3 +33,9 @@
 `ai_worker.py` 是持有資料庫存取權的控制端，先檢查模型 socket 存在才領取工作，領取後只將已驗證的合成輸入快照和固定模型名稱交給 `ai_transport.py`。控制端等待模型服務時每 10 秒心跳；心跳失敗會發出取消訊號，且不回報成功／失敗。Unix socket 協定有 128 KB 請求、1.1 MB 回應和 620 秒期限，回應必須明示模型程序已停止並回收。斷線、錯誤格式或停止狀態不明時，佇列槽位維持占用直到失聯核對。
 
 這批只以假的本機 socket 及 PostgreSQL 測試控制流程；真正模型服務與容器尚未建立，試用環境不啟動 `ai_worker`。下一批須在獨立容器提供 socket，僅該容器可掛專用 `CODEX_HOME`；控制端不得傳送資料庫密碼或原檔，模型端不得掛資料庫憑證、原檔或 Docker socket。另需測試實際 Codex 子程序中止／回收、容器重啟、限制網路目的與專用訂閱登入。
+
+## 模型端程式批次
+
+`ai_model_service.py` 實作單一 Unix socket 接收者：只接受版本化、摘要吻合的合成輸入與固定模型；啟動前及每次呼叫前檢查專用 `CODEX_HOME` 的 ChatGPT 訂閱登入，拒絕 API key 模式與資料庫／API key 環境變數，socket 目錄須由服務 UID 擁有且不可供其他使用者讀寫。回應帶原輸入摘要與已回收的子程序狀態。`ai_gateway.py` 在控制端斷線時中止整個 Codex 子程序群、確認回收才清除暫存；無法確認時回傳不確定狀態，控制端保留佇列槽位。
+
+`backend/tests/test_ai_model_service.py`、`test_ai_transport.py` 與 `test_ai_gateway.py` 使用假 CLI 驗證訂閱／API key 拒絕、模型與摘要一致、無憑證環境、socket 存活及斷線中止。這批尚未建立可部署的專用映像、Compose 服務、正式登入資料或真實模型呼叫，P3-01 仍未通過。

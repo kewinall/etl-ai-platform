@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from app.ai_gateway import GatewayError, Proposal, ProposalInput, build_prompt
-from app.contracts import canonical
+from app.contracts import canonical, digest
 
 MAX_WIRE_BYTES = 1_100_000
 WIRE_SECONDS = 620
@@ -22,14 +22,17 @@ class ModelSocket:
 
     def ready(self):
         path = self.path
-        return path.is_absolute() and not path.is_symlink() and path.exists() and path.is_socket()
+        return (path.is_absolute() and not path.is_symlink() and path.exists()
+                and path.resolve()==path and path.is_socket())
 
     def call(self, request: ProposalInput, model: str, cancel_event):
         if not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', model):
             raise GatewayError('MODEL_NOT_CONFIGURED')
         build_prompt(request)
+        snapshot=request.model_dump(mode='json')
+        fingerprint=digest(snapshot)
         body = {'version':'p3-model-request-v1','model':model,
-                'input':request.model_dump(mode='json')}
+                'input':snapshot,'input_digest':fingerprint}
         encoded = canonical(body)+b'\n'
         if len(encoded)>128_000:
             raise GatewayError('MODEL_INPUT_TOO_LARGE')
@@ -63,6 +66,8 @@ class ModelSocket:
             payload=json.loads(first)
             if not isinstance(payload,dict) or payload.get('version')!='p3-model-response-v1':
                 raise ValueError('invalid response version')
+            if payload.get('input_digest')!=fingerprint:
+                raise TransportUncertain('model receipt input mismatch')
             if payload.get('status')=='error':
                 if payload.get('reaped') is not True or not isinstance(payload.get('code'),str):
                     raise TransportUncertain('model process status unconfirmed')

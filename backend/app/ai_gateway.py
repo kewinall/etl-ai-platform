@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -85,7 +86,7 @@ def build_prompt(request: ProposalInput) -> bytes:
 
 
 def run_codex(request: ProposalInput, *, model: str, codex_home: Path, work_root: Path,
-              executable: str = 'codex', timeout: int = MAX_SECONDS):
+              executable: str = 'codex', timeout: int = MAX_SECONDS, cancelled=None):
     """Return (validated proposal, usage-or-None), never model-authored actions."""
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', model):
         raise GatewayError('MODEL_NOT_CONFIGURED')
@@ -117,10 +118,32 @@ def run_codex(request: ProposalInput, *, model: str, codex_home: Path, work_root
         with events.open('wb') as stdout, errors.open('wb') as stderr:
             process = subprocess.Popen(argv, cwd=directory, env=env, stdin=subprocess.PIPE,
                                        stdout=stdout, stderr=stderr, start_new_session=True)
-            try:
-                process.communicate(prompt, timeout=timeout)
-                reaped = True
-            except subprocess.TimeoutExpired:
+            deadline = time.monotonic() + timeout
+            pending = prompt
+            stop_reason = None
+            while True:
+                if (events.stat().st_size>MAX_EVENT_BYTES or errors.stat().st_size>MAX_EVENT_BYTES
+                        or result.is_file() and result.stat().st_size>MAX_RESULT_BYTES):
+                    stop_reason = 'MODEL_OUTPUT_LIMIT'
+                    break
+                try:
+                    stop_requested = cancelled is not None and cancelled()
+                except (OSError,RuntimeError,ValueError):
+                    stop_requested = True
+                if stop_requested:
+                    stop_reason = 'MODEL_CANCELLED'
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stop_reason = 'MODEL_TIMEOUT'
+                    break
+                try:
+                    process.communicate(pending, timeout=min(1,remaining))
+                    reaped = True
+                    break
+                except subprocess.TimeoutExpired:
+                    pending = None
+            if stop_reason:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
@@ -130,7 +153,7 @@ def run_codex(request: ProposalInput, *, model: str, codex_home: Path, work_root
                     reaped = True
                 except subprocess.TimeoutExpired as error:
                     raise GatewayError('MODEL_PROCESS_UNKNOWN') from error
-                raise GatewayError('MODEL_TIMEOUT') from None
+                raise GatewayError(stop_reason)
         if process.returncode:
             # Never expose stderr or prompt in API errors or logs. Quota and
             # authentication require an operator to inspect private evidence.
@@ -151,6 +174,6 @@ def run_codex(request: ProposalInput, *, model: str, codex_home: Path, work_root
             raise GatewayError('MODEL_OUTPUT_INVALID') from error
         return proposal, usage
     finally:
-        if reaped:
+        if reaped or process is None:
             shutil.rmtree(directory)
         # An unconfirmed child leaves its private attempt directory intact.
