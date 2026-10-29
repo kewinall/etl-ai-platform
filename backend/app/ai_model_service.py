@@ -26,7 +26,10 @@ def chatgpt_login(executable, home, work_root):
                               capture_output=True,timeout=10,check=False)
     except (OSError,subprocess.TimeoutExpired):
         return False
-    return status.returncode==0 and b'logged in using chatgpt' in status.stdout.lower()
+    return status.returncode==0 and any(
+        b'logged in using chatgpt' in stream.lower()
+        for stream in (status.stdout,status.stderr)
+    )
 
 
 def private_paths(home, work_root):

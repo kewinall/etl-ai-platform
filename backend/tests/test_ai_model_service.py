@@ -20,13 +20,13 @@ def directories(tmp_path):
     return home,work
 
 
-def fake_codex(tmp_path, mode='ChatGPT'):
+def fake_codex(tmp_path, mode='ChatGPT', status_stream='stderr'):
     path=tmp_path/'fake-codex'
     script='''#!/usr/bin/env python3
 import json,sys
 args=sys.argv[1:]
 if args==['login','status']:
-    print('Logged in using __MODE__')
+    print('Logged in using __MODE__',file=sys.__STATUS_STREAM__)
     sys.exit(0)
 assert args[0]=='exec'
 value={'version':'p3-proposal-v1','summary':'合成候選','ambiguities':[],
@@ -35,7 +35,8 @@ value={'version':'p3-proposal-v1','summary':'合成候選','ambiguities':[],
 with open(args[args.index('--output-last-message')+1],'w') as f: json.dump(value,f)
 print(json.dumps({'type':'turn.completed','usage':{'input_tokens':3,'output_tokens':2}}))
 '''
-    path.write_text(script.replace('__MODE__',mode),encoding='utf-8')
+    path.write_text(script.replace('__MODE__',mode).replace('__STATUS_STREAM__',status_stream),
+                    encoding='utf-8')
     path.chmod(0o700)
     return str(path)
 
@@ -73,6 +74,11 @@ def test_dedicated_model_service_returns_bound_candidate(tmp_path):
     assert list(work.iterdir())==[]
 
 
+def test_login_status_accepts_stdout_for_cli_compatibility(tmp_path):
+    home,work=directories(tmp_path)
+    assert chatgpt_login(fake_codex(tmp_path,status_stream='stdout'),home,work)
+
+
 def test_api_key_login_is_rejected_without_invocation(tmp_path):
     home,work=directories(tmp_path)
     executable=fake_codex(tmp_path,'API key')
@@ -95,7 +101,7 @@ import os,sys
 assert sys.argv[1:]==['login','status']
 assert set(os.environ)=={'PATH','HOME','CODEX_HOME','LANG','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'}
 assert os.environ['HTTP_PROXY']==os.environ['HTTPS_PROXY']==os.environ['ALL_PROXY']=='http://ai-proxy:3128'
-print('Logged in using ChatGPT')
+print('Logged in using ChatGPT',file=sys.stderr)
 ''',encoding='utf-8')
     executable.chmod(0o700)
     assert chatgpt_login(str(executable),home,work)
