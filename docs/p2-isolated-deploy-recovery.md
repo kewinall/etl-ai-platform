@@ -12,4 +12,6 @@ P2 的固定映像先在獨立 Compose project、網路、資料 volume、憑證
 
 Nginx 使用 Docker DNS 動態解析 API 服務。API 容器重建後，舊容器位址失效；固定上游位址會讓恢復後的請求得到 502。映像建置時執行 `nginx -t`，隔離演練再透過 API 重建、備份後恢復及回復後讀取驗證代理行為。
 
+既有 P1 固定映像仍採啟動時解析上游。`backup-verify` 恢復 writer 後會重啟 web，讓它重新取得 API 位址，再做 smoke。2026-10-29 的 P1 實測備份 `ba008ba0875b4ecaa1f03ba6404f839f` 為 COMPLETE，獨立還原通過，P1 readiness 恢復 200；同日首次升級嘗試因這個舊版閘道問題在 migration 前停止，備份 `c24dbf2a9d444d16aab683166fcbbe8a` 亦為 COMPLETE。
+
 此項驗收只證明 P2 隔離流程。部署至 18443 前，仍須對既有 P1 建立可驗證備份、檢查資源與 LAN 限制，再套用同一 CI commit 的固定映像並完成試用驗收。P3 的 AI 產生及 P4 的 Vertica 寫入尚未啟用。

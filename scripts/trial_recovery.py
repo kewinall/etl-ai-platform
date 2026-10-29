@@ -213,6 +213,9 @@ def backup_verify(record,resume=True):
     shutil.rmtree(work)
     if resume:
         compose(record,'up','-d','--no-build','--pull','never',*writer_services(record))
+        # Older fixed web images resolve api only when Nginx starts. A writer
+        # recreation can change its address even though the backup is valid.
+        compose(record,'restart','web')
         smoke(record)
     print(json.dumps({'backup':'COMPLETE','record':str(backup_path),'dispatch':'paused; no automatic replay'}))
     return backup_path
