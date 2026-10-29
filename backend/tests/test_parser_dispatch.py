@@ -29,14 +29,14 @@ def sealed(c,base,job,raw=RAW):
 def test_real_worker_receipt_permissions_and_immutability(review_project,tmp_path):
     a,c,uid,base,job,_=review_project
     _,u,route=sealed(c,base,job)
-    assert run_once(uuid4(),tmp_path)
+    assert run_once(uuid4(),tmp_path/'scratch')
     r=c.get(route+'/validation')
     assert r.status_code==200,r.text
     data=r.json()
     assert data['status']=='VALID',data
     assert data['receipt']['result']['result']['row_count']==1
     assert 'lease_token' not in data['attempt']
-    assert not run_once(uuid4(),tmp_path)
+    assert not run_once(uuid4(),tmp_path/'scratch')
     assert a.get(route+'/validation').status_code==403
     with pytest.raises(psycopg.errors.CheckViolation),connect() as conn:
         conn.execute('UPDATE source_validations SET valid=false WHERE upload_id=%s',(u['id'],))
@@ -93,6 +93,20 @@ def test_contract_change_during_parse_invalidates_receipt(review_project):
     assert c.post(base+f'/sources/{s["source_id"]}/revisions',json={**CONTRACT,'description':'changed'},headers={'If-Match':'"1"'}).status_code==201
     assert parser_dispatch.finish(attempt,{'valid':True,'result':{}})['status']=='INVALID'
     assert c.get(route+'/validation').json()['receipt']['result']['code']=='SOURCE_CONTRACT_CHANGED'
+
+
+def test_crash_scratch_is_retained_and_blocks_new_parse(review_project,tmp_path):
+    _,c,_,base,job,_=review_project
+    _,_,route=sealed(c,base,job)
+    scratch=tmp_path/'scratch'
+    scratch.mkdir()
+    evidence=scratch/'interrupted.sqlite'
+    evidence.write_bytes(b'keep for operator inspection')
+    assert run_once(uuid4(),scratch)
+    state=c.get(route+'/validation').json()
+    assert state['status']=='UNKNOWN' and state['receipt'] is None
+    assert state['attempt']['error_code']=='PARSER_SCRATCH_RETAINED'
+    assert evidence.read_bytes()==b'keep for operator inspection'
 
 
 def test_infrastructure_failure_is_unknown_not_data_failure(review_project):

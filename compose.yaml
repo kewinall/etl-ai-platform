@@ -67,6 +67,30 @@ services:
     read_only: true
     tmpfs: ["/tmp:rw,nosuid,nodev,size=32m"]
 
+  parser:
+    image: etl-ai-api:${ETL_AI_IMAGE_TAG:-local}
+    command: ["python", "-m", "app.parse_worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ETL_AI_DATABASE_HOST: db
+      ETL_AI_DATABASE_PASSWORD_FILE: /run/secrets/db_password
+      ETL_AI_PARSER_SCRATCH: /var/lib/etl-ai/parser-scratch
+    secrets: [db_password]
+    volumes:
+      - artifacts:/var/lib/etl-ai/artifacts:ro
+      - parser_scratch:/var/lib/etl-ai/parser-scratch
+    networks: [internal]
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 1
+    pids_limit: 32
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=32m"]
+
   web:
     build:
       context: ./frontend
@@ -93,6 +117,7 @@ secrets:
 volumes:
   pgdata:
   artifacts:
+  parser_scratch:
 
 networks:
   internal:

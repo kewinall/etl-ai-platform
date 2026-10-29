@@ -21,6 +21,33 @@ def test_reject_foreign_volume_before_any_docker_call(monkeypatch):
             ops.check_volume(name)
 
 
+def test_parser_service_selection_preserves_old_release_and_stops_all_writers():
+    old={'release':{'config':{'services':dict.fromkeys(['db','api','outbox','web'])}}}
+    new={'release':{'config':{'services':dict.fromkeys(['db','api','outbox','parser','web'])}}}
+    assert ops.writer_services(old)==['api','outbox']
+    assert ops.writer_services(new)==['api','outbox','parser']
+    assert ops.platform_services(old)==['db','api','outbox','web']
+    assert ops.platform_services(new)==['db','api','outbox','parser','web']
+
+
+def test_new_parser_volume_is_separate_and_old_recovery_keeps_data(tmp_path,monkeypatch):
+    monkeypatch.setattr(ops,'STATE',tmp_path)
+    created=[]
+    monkeypatch.setattr(ops,'create_volume',created.append)
+    monkeypatch.setattr(ops,'check_volume',lambda _:None)
+    config={'services':{},'volumes':{'pgdata':{},'artifacts':{},'parser_scratch':{}},'secrets':{}}
+    release={'config':config}
+    original={'pgdata':'original-db','artifacts':'original-files'}
+    record=ops.make_record(release,original,tmp_path/'secrets')
+    assert len(created)==1 and 'parser_scratch' in created[0]
+    assert original=={'pgdata':'original-db','artifacts':'original-files'}
+    assert record['volumes']['pgdata']=='original-db'
+    old={'config':{**config,'volumes':{'pgdata':{},'artifacts':{}}}}
+    restored=ops.make_record(old,record['volumes'],tmp_path/'secrets')
+    assert restored['volumes']==original
+    assert len(created)==1  # No deletion or replacement of retained scratch/data.
+
+
 def test_release_requires_success_full_sha_and_fixed_images(monkeypatch):
     release = {'commit':'a'*40,'project_id':2,'ci_status':'success','images':{k:'sha256:'+'b'*64 for k in ['api','web','db']}}
     monkeypatch.setattr(ops,'image_id',lambda value:value)

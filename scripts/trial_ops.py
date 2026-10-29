@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT/'.state'
 PROJECT = 'etl-ai-trial'
 ORIGIN = 'http://192.168.88.150:18443'
-VOLUME_RE = re.compile(r'^etl-ai-trial-(pgdata|artifacts)-[a-z0-9-]+$')
+VOLUME_RE = re.compile(r'^etl-ai-trial-(pgdata|artifacts|parser_scratch)-[a-z0-9-]+$')
 
 
 def run(args, *, input=None, stdout=None, env=None):
@@ -75,7 +75,7 @@ def register_release(commit,pipeline):
         raise RuntimeError('same-commit GitLab CI gate not passed')
     source = run(['git','show',commit+':compose.yaml'])
     config = json.loads(run(['docker','compose','--project-directory',str(ROOT),'-p',PROJECT,'-f','-','config','--format','json'],input=source.encode()))
-    if set(config['services'])!={'db','api','outbox','web'}:
+    if set(config['services']) not in ({'db','api','outbox','web'}, {'db','api','outbox','parser','web'}):
         raise RuntimeError('unexpected platform services')
     images = {s:image_id(f'etl-ai-{s}:{commit}') for s in ('api','web','db')}
     protocol = run(['docker','run','--rm','--network','none',images['api'],'python','-c',
@@ -86,9 +86,9 @@ def register_release(commit,pipeline):
     schema = {Path(p).name:hashlib.sha256(subprocess.check_output(['git','show',commit+':'+p],cwd=ROOT)).hexdigest() for p in files if p.endswith('.sql')}
     for service,value in config['services'].items():
         value.pop('build',None)
-        value['image'] = images['api' if service=='outbox' else service]
+        value['image'] = images['api' if service in {'outbox','parser'} else service]
         value['pull_policy'] = 'never'
-        if service in {'api','outbox'}:
+        if service in {'api','outbox','parser'}:
             value.setdefault('environment',{})['ETL_AI_RELEASE_COMMIT'] = commit
     release = {'commit':commit,'project_id':2,'pipeline':pipeline,'ci_status':'success','verified_at':now(),
                'images':images,'schema':schema,'config':config}
@@ -156,6 +156,10 @@ def make_record(release,volumes=None,secret_dir=None):
         volumes = {key:f'{PROJECT}-{key}-{identifier}' for key in ('pgdata','artifacts')}
         for name in volumes.values():
             create_volume(name)
+    volumes = {key:value for key,value in volumes.items() if key in release['config']['volumes']}
+    if 'parser_scratch' in release['config']['volumes'] and 'parser_scratch' not in volumes:
+        volumes['parser_scratch']=f'{PROJECT}-parser_scratch-{identifier}'
+        create_volume(volumes['parser_scratch'])
     for name in volumes.values():
         check_volume(name)
     config = json.loads(json.dumps(release['config']))
@@ -199,14 +203,23 @@ def wait_db(record):
     raise RuntimeError('database readiness timeout')
 
 
+def platform_services(record):
+    services=record['release'].get('config',{}).get('services')
+    return ['db','api','outbox',*(['parser'] if services and 'parser' in services else []),'web']
+
+
+def writer_services(record):
+    return [s for s in platform_services(record) if s not in {'db','web'}]
+
+
 def inspect_services(record):
     rows = []
-    for service in ('db','api','outbox','web'):
+    for service in platform_services(record):
         cid = compose(record,'ps','-q',service)
         if not cid:
             raise RuntimeError(f'{service} is not running')
         row = json.loads(run(['docker','inspect',cid]))[0]
-        expected = record['release']['images']['api' if service=='outbox' else service]
+        expected = record['release']['images']['api' if service in {'outbox','parser'} else service]
         if row['Image']!=expected or not row['State']['Running']:
             raise RuntimeError('running container does not match fixed release')
         rows.append({'service':service,'container':cid,'image':row['Image']})
@@ -252,7 +265,11 @@ def start(record):
     compose(record,'up','-d','--no-build','--pull','never','db')
     wait_db(record)
     compose(record,'run','--rm','--no-deps','-T','api','python','-m','app.migrate')
-    compose(record,'up','-d','--no-build','--pull','never','api','outbox','web')
+    if 'parser_scratch' in record['volumes']:
+        run(['docker','run','--rm','--network','none','--user','0:0','--entrypoint','sh',
+             '-v',record['volumes']['parser_scratch']+':/scratch',record['release']['images']['api'],
+             '-c','chown 10001:10001 /scratch && chmod 0700 /scratch'])
+    compose(record,'up','-d','--no-build','--pull','never',*writer_services(record),'web')
 
 
 def deploy(release_path):
@@ -261,13 +278,13 @@ def deploy(release_path):
     release = load(release_path)
     validate_release(release)
     previous = current() if (STATE/'current.json').exists() else None
-    resource_gate(1 if previous else 4)
+    resource_gate((1 if previous else 4)+(2 if 'parser' in release['config']['services'] else 0))
     secret_dir = previous['secret_dir'] if previous else secret_copies(release)
     if previous:
         from trial_recovery import backup_verify
         previous['backup_record'] = str(backup_verify(previous))
         stop_dispatch(previous)
-        compose(previous,'stop','api','outbox','web')
+        compose(previous,'stop',*writer_services(previous),'web')
     record = make_record(release,previous['volumes'] if previous else None,secret_dir)
     private_json(STATE/'pending.json',record)
     run(['docker','run','--rm','--network','none','--user','0:0','--entrypoint','sh',

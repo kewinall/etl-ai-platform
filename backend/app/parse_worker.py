@@ -1,7 +1,9 @@
 """Trusted controller; parsing happens only in the restricted child process."""
 import argparse
 import os
+import shutil
 import time
+from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -20,9 +22,16 @@ def run_once(worker_id,scratch):
         if claim['precheck_error']:
             result={'valid':False,'code':claim['precheck_error']}
         else:
-            result=run_parse(uploads.path(upload,upload['original_id']),claim['contract'],
-                upload['expected_digest'],upload['expected_bytes'],scratch,
-                heartbeat=lambda:parser_dispatch.heartbeat(attempt))
+            root=Path(scratch)
+            root.mkdir(parents=True,exist_ok=True,mode=0o700)
+            if any(root.iterdir()):
+                result={'valid':False,'code':'PARSER_SCRATCH_RETAINED'}
+            elif shutil.disk_usage(root).free<8*1024**3:
+                result={'valid':False,'code':'PARSER_SCRATCH_SPACE'}
+            else:
+                result=run_parse(uploads.path(upload,upload['original_id']),claim['contract'],
+                    upload['expected_digest'],upload['expected_bytes'],root,
+                    heartbeat=lambda:parser_dispatch.heartbeat(attempt))
     except (OSError,RuntimeError,psycopg.Error):
         result={'valid':False,'code':'PARSER_WORKER_FAILED'}
     try:

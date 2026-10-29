@@ -29,6 +29,7 @@ from trial_ops import (
     start,
     stop_dispatch,
     validate_release,
+    writer_services,
 )
 
 
@@ -171,7 +172,7 @@ def restore_verified(backup):
 def backup_verify(record,resume=True):
     resource_gate(2)
     stop_dispatch(record)
-    compose(record,'stop','api','outbox')
+    compose(record,'stop',*writer_services(record))
     identifier = uuid4().hex
     work = STATE/'backup-staging'/identifier
     work.mkdir(parents=True,mode=0o700)
@@ -211,7 +212,7 @@ def backup_verify(record,resume=True):
     private_json(STATE/'last-good-backup.json',{'path':str(backup_path),'snapshot_at':captured_at,'verified_at':backup['verified_at']})
     shutil.rmtree(work)
     if resume:
-        compose(record,'up','-d','--no-build','--pull','never','api','outbox')
+        compose(record,'up','-d','--no-build','--pull','never',*writer_services(record))
         smoke(record)
     print(json.dumps({'backup':'COMPLETE','record':str(backup_path),'dispatch':'paused; no automatic replay'}))
     return backup_path
@@ -250,7 +251,7 @@ def rollback(backup_path=None):
             raise RuntimeError('previous backup is not verified')
         target = restore_verified(chosen)
         strategy = 'new-isolated-volumes'
-    compose(source,'stop','web','api','outbox','db')
+    compose(source,'stop','web',*writer_services(source),'db')
     private_json(STATE/'pending.json',target)
     start(target)
     stop_dispatch(target)
