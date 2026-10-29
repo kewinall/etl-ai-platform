@@ -29,7 +29,7 @@ done
 docker run --rm --name "$run_id-test" --network "$run_id" --memory 768m --user 10001:10001 \
     -v "$run_id-blobs:/tmp/artifacts" \
     -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
-    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_reviews.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py tests/test_parser_dispatch.py
+    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_reviews.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py tests/test_parser_dispatch.py tests/test_active_sources.py
 # Restore into a new DB, verify schema/content fingerprints and idempotent migration.
 docker exec "$run_id-db" pg_dump -U postgres -Fc etl_ai_test > "/tmp/$run_id.dump"
 docker exec "$run_id-db" createdb -U postgres etl_ai_restored
