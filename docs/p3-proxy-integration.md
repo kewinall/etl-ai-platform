@@ -7,3 +7,5 @@
 release 登錄要求同 commit CI 與 API、web、DB、model、proxy 五個固定映像 ID；維運暫停、備份、回復與煙霧測試涵蓋 Proxy。舊版 P2/P3 release 的服務集合仍可回復。資源預估只把這次新加入的服務計入，並保留 1 GiB 升級餘裕；本次 P3 到 P3+Proxy 為 1.5 GiB。主機剩餘記憶體至少 3 GiB、磁碟至少 20 GiB 的門檻維持不變。
 
 本批完成後仍需使用專用 `CODEX_HOME` 以 device code 登入 ChatGPT 訂閱，並在合成資料上完成真實提案、固定模型及佇列/失聯驗證，才可標記 P3-01 通過；目前沒有公開 AI 提案 API。
+
+登入完成且模型 socket 就緒後，以 `make smoke-p3-model` 執行一次固定合成需求。此入口只經控制端的唯讀 socket 取得候選提案，檢查 `AGGREGATE` 規則有輸入依據，並在 `.state/evidence/` 以獨立檔案保存輸入與提案的 digest，以及模型回報的 token 用量；沒有用量時記為 `null`，不推定為零。它不入列、不改資料庫、不核准或執行 ETL。未登入時必須拒絕；逾時或無法確認回應時不得自動重送，需先人工核對模型程序狀態。完成此煙霧測試仍需驗證持久佇列、重啟與失聯控制，才能通過 P3-01。
