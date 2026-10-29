@@ -3,6 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
+const { execFileSync } = require('node:child_process')
 
 ;(async () => {
   const state = process.env.ETL_AI_BROWSER_STATE
@@ -103,6 +104,14 @@ const crypto = require('node:crypto')
     await uploadPanel.getByRole('button', { name: '繼續傳送檔案', exact: true }).waitFor()
     await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent === '繼續傳送檔案' && !b.disabled))
     assert(interrupted, 'second chunk interrupted')
+    execFileSync('docker', ['restart', process.env.ETL_AI_BROWSER_API_CONTAINER, process.env.ETL_AI_BROWSER_PARSER_CONTAINER])
+    let apiReady = false
+    for (let attempt = 0; attempt < 30; attempt++) {
+      try { apiReady = (await page.request.get(origin + '/api/health/live')).ok() } catch { apiReady = false }
+      if (apiReady) break
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+    assert(apiReady, 'API did not recover after container restart')
     await page.reload()
     await page.getByRole('button', { name: /合成地區計數/ }).click()
     await uploadPanel.getByText(/此來源上傳紀錄/).click()

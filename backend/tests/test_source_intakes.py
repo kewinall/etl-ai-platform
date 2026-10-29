@@ -114,6 +114,58 @@ def test_intake_input_limits_and_revoked_role(review_project):
     assert error.value.status==403
 
 
+def test_intake_api_accepts_exact_size_limits_and_rejects_excess(review_project):
+    _,c,_,base,job,_=review_project
+    route=base+f'/jobs/{job}/intakes'
+    digest='0'*64
+    for format,limit in (('CSV',500_000_000),('XLSX',100_000_000)):
+        payload={'filename':'limit.'+format.lower(),'format':format,
+                 'size_bytes':limit,'digest':digest}
+        accepted=c.post(route,json=payload)
+        assert accepted.status_code==201,accepted.text
+        assert accepted.json()['expected_bytes']==limit
+        assert c.post(base+'/intakes/'+accepted.json()['id']+'/cancel',json={}).status_code==200
+        assert c.post(route,json={**payload,'size_bytes':limit+1}).status_code==422
+
+
+def test_file_first_two_user_roles_and_revocation(review_project,tmp_path):
+    a,c,_,base,job,_=review_project
+    provider,_,provider_id=create_user(a,'intake-provider',roles=['editor','data_reader','source_owner'])
+    adopter,_,adopter_id=create_user(a,'intake-adopter',roles=['editor','data_reader','source_owner'])
+    reader,_,reader_id=create_user(a,'intake-reader',roles=['editor'])
+    for user_id,roles in ((provider_id,['editor','data_reader','source_owner']),
+                          (adopter_id,['editor','data_reader','source_owner']),
+                          (reader_id,['editor'])):
+        assert c.put(base+f'/members/{user_id}',json={'roles':roles}).status_code==200
+    begin_url=base+f'/jobs/{job}/intakes'
+    payload={'filename':'customers.csv','format':'CSV','size_bytes':len(RAW),
+             'digest':hashlib.sha256(RAW).hexdigest()}
+    started=provider.post(begin_url,json=payload)
+    assert started.status_code==201,started.text
+    route=base+'/intakes/'+started.json()['id']
+    assert reader.get(begin_url).status_code==200
+    assert reader.put(route+'/chunks/0',content=RAW,
+                      headers={'Content-Type':'application/octet-stream'}).status_code==403
+    assert adopter.put(route+'/chunks/0',content=RAW,
+                       headers={'Content-Type':'application/octet-stream'}).json()['error']['code']=='INTAKE_OWNER_REQUIRED'
+    assert provider.put(route+'/chunks/0',content=RAW,
+                        headers={'Content-Type':'application/octet-stream'}).status_code==200
+    assert provider.post(route+'/finalize',json={}).status_code==200
+    assert run_once(uuid4(),tmp_path/'discover')
+    assert reader.get(route+'/discovery').status_code==200
+    assert reader.get(route+'/download').status_code==403
+    assert reader.get(route+'/adoption-context').status_code==403
+    context=adopter.get(route+'/adoption-context')
+    assert context.status_code==200 and context.json()['ready']
+    contract={**CONTRACT,'owner_user_id':provider_id}
+    adopted=adopter.post(route+'/adopt',json={'fingerprint':context.json()['fingerprint'],
+        'acknowledged':True,'contract':contract,'business_date':'2026-10-29','batch_code':'B01'})
+    assert adopted.status_code==201,adopted.text
+    assert provider.get(route+'/download').content==RAW
+    assert c.put(base+f'/members/{provider_id}',json={'roles':[]}).status_code==200
+    assert provider.get(route+'/download').status_code==403
+
+
 def test_intake_parser_receipt_is_immutable_and_no_contract_is_created(review_project,tmp_path):
     _,c,uid,base,job,_=review_project
     project=UUID(base.split('/')[-1]); actor=Actor(UUID(uid)); jid=UUID(job)

@@ -31,7 +31,7 @@ until docker exec "$run_id-db" pg_isready -U postgres -d etl_ai_test >/dev/null;
 docker run -d --name "$run_id-api" --network "$run_id" --network-alias api --memory 384m \
     -v "$run_id-artifacts:/tmp/artifacts" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test -e ETL_AI_MODE=trial_http \
     -e ETL_AI_ORIGIN="$origin" -e ETL_AI_IDENTITY_KEY_FILE=/tmp/identity_key -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts \
-    "$run_id-api" sh -c 'python -m app.migrate && python -c "import os; from pathlib import Path; Path(\"/tmp/identity_key\").write_bytes(os.urandom(32))" && uvicorn app.main:app --host 0.0.0.0 --port 8000' >/dev/null
+    "$run_id-api" sh -c 'python -m app.migrate && python -c "import os; from pathlib import Path; p=Path(\"/tmp/identity_key\"); p.exists() or p.write_bytes(os.urandom(32))" && uvicorn app.main:app --host 0.0.0.0 --port 8000' >/dev/null
 i=0
 until docker exec "$run_id-api" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/api/health/live")' >/dev/null 2>&1; do i=$((i+1)); if test "$i" -ge 30; then docker logs "$run_id-api"; docker logs "$run_id-db"; exit 1; fi; sleep 1; done
 docker exec -d "$run_id-api" python -m app.events
@@ -58,6 +58,7 @@ until python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.argv[1]+
     i=$((i+1)); if test "$i" -ge 30; then docker logs "$run_id-web"; exit 1; fi; sleep 1
 done
 export ETL_AI_BROWSER_STATE="$state" ETL_AI_BROWSER_ORIGIN="$origin"
+export ETL_AI_BROWSER_API_CONTAINER="$run_id-api" ETL_AI_BROWSER_PARSER_CONTAINER="$run_id-parser"
 export NODE_PATH="${ETL_AI_NODE_MODULES:-/home/homeadmin/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules}"
 python3 scripts/browser_fixtures.py "$state"
 node scripts/browser_acceptance.cjs
