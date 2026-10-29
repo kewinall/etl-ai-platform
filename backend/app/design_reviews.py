@@ -1,7 +1,7 @@
 """S3 approves design semantics. Dataset/oracle execution approval belongs to S4."""
 from uuid import UUID
 
-from app import design_versions
+from app import design_intent, design_versions
 from app.contracts import DomainError, digest
 from app.design_contract import Design, preview
 from app.evaluation_runner import evaluator_digest
@@ -25,6 +25,7 @@ def snapshot(conn,project_id,job_id,revision,env,current,design_revision_id,evid
     base=requirements_snapshot(conn,project_id,job_id,revision['id'],env['id'],2,upstream['snapshot']['evidence'])
     if digest(base)!=upstream['fingerprint']:
         raise DomainError(409,'REQUIREMENTS_APPROVAL_STALE','S2 核准的環境或證據已改變，請先重新核對需求。')
+    confirmed_intent=design_intent.current(conn,project_id,job_id,design)
     contracts={str(r['source_id']):{'revision_id':str(r['source_revision_id']),'contract':r['contract']}
                for r in conn.execute('''SELECT b.source_id,b.source_revision_id,r.contract FROM design_source_bindings b
                    JOIN source_revisions r ON r.id=b.source_revision_id WHERE b.design_revision_id=%s''',(design['id'],))}
@@ -35,6 +36,8 @@ def snapshot(conn,project_id,job_id,revision,env,current,design_revision_id,evid
     return {**base,'stage':3,'evidence':[],
             'design_revision_id':str(design['id']),'design_digest':design['design_digest'],
             'preview_digest':design['preview_digest'],'preview_engine_digest':evaluator_digest(),
+            'intent_digest':confirmed_intent['intent_digest'],
+            'intent_confirmed_by':str(confirmed_intent['confirmed_by']),
             'upstream_approval_id':str(upstream['approval_id']),'upstream_fingerprint':upstream['fingerprint'],
             'execution_ready':False}
 

@@ -72,6 +72,10 @@ if mode=='seed':
         review={'revision_id':revision.json()['id'],'environment_id':env,'stage':2,'reviewer_id':uid,
                 'evidence':[{'artifact_id':artifact,'kind':'requirements'}]}
         assert approve(c,base,submit(c,base,job,review)).status_code==200
+        intent=c.post(base+f'/jobs/{job}/design/revisions/{design.json()["id"]}/intent',
+            json={'design_digest':design.json()['design_digest'],'confirmed':True,'metrics':[]},
+            headers={'If-Match':'"1"'})
+        assert intent.status_code==201,intent.text
         assert approve(c,base,submit(c,base,job,{**review,'stage':3,'evidence':[],
             'design_revision_id':design.json()['id']})).status_code==200
         intake_raw=b'file_first_id,amount\n003,30.75\n'
@@ -103,7 +107,7 @@ with connect() as conn:
     job=conn.execute("SELECT id,project_id FROM jobs WHERE name='Restore dataset'").fetchone()
     ready=active_sources.readiness(conn,job['project_id'],job['id'],'2026-10-29','B01')
     assert ready['status']=='READY_FOR_MANUAL_START' and ready['automatic_start'] is False
-    for table,count in [('source_uploads',3),('source_validations',3),('source_confirmations',3),('source_intakes',1),('intake_chunks',1),('intake_validations',1),('parser_attempts',4),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
+    for table,count in [('source_uploads',3),('source_validations',3),('source_confirmations',3),('source_intakes',1),('intake_chunks',1),('intake_validations',1),('parser_attempts',4),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('design_intent_confirmations',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
         from psycopg import sql
         assert conn.execute(sql.SQL('SELECT count(*) n FROM {}').format(sql.Identifier(table))).fetchone()['n']==count
     assert not conn.execute("SELECT 1 FROM parser_attempts WHERE status!='COMPLETED'").fetchone()
@@ -112,4 +116,5 @@ with connect() as conn:
     intake=source_intakes.get(conn,adopted['project_id'],adopted['intake_id'])
     assert uploads.path(adopted,adopted['original_id'])==source_intakes.path(intake,intake['original_id'])
     assert uploads.path(adopted,adopted['original_id']).read_bytes()==b'file_first_id,amount\n003,30.75\n'
-print(json.dumps({'manifest':ops_contract.manifest(),'dataset_digest':ready['dataset_digest'],'status':ready['status']},sort_keys=True))
+    intent_digest=conn.execute('SELECT intent_digest FROM design_intent_confirmations').fetchone()['intent_digest']
+print(json.dumps({'manifest':ops_contract.manifest(),'dataset_digest':ready['dataset_digest'],'intent_digest':intent_digest,'status':ready['status']},sort_keys=True))

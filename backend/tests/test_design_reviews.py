@@ -1,9 +1,11 @@
 import os
 
+import psycopg
 import pytest
 from app import design_reviews
 from app.db import connect
 from test_auth import admin, auth_env, create_user
+from test_design_contract import field
 from test_design_versions import payload, save
 from test_reviews import approve, review_project, submit
 
@@ -14,7 +16,15 @@ pytestmark=pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),reason='
 def design(c,base,job,p,creator=None):
     data=payload(c,base,job,p['revision_id'])
     result=save(creator or c,base,job,data); assert result.status_code==201,result.text
-    return result.json(),data
+    saved=result.json()
+    assert confirm_intent(creator or c,base,job,saved).status_code==201
+    return saved,data
+
+
+def confirm_intent(c,base,job,design,metrics=None,version=None):
+    return c.post(base+f'/jobs/{job}/design/revisions/{design["id"]}/intent',
+        json={'design_digest':design['design_digest'],'confirmed':True,'metrics':metrics or []},
+        headers={'If-Match':f'"{version or design["number"]}"'})
 
 
 def request(p,d):
@@ -27,12 +37,16 @@ def state(c,base,job,p):
 
 def test_s3_requires_current_s2_and_server_generated_design(review_project):
     _,c,_,base,job,p=review_project
-    d,_=design(c,base,job,p)
+    data=payload(c,base,job,p['revision_id']); d=save(c,base,job,data).json()
     assert state(c,base,job,p)['blocking_reason']=='REQUIREMENTS_APPROVAL_REQUIRED'
     upstream=submit(c,base,job,p); accepted=approve(c,base,upstream); assert accepted.status_code==200
+    assert state(c,base,job,p)['blocking_reason']=='DESIGN_INTENT_REQUIRED'
+    assert c.post(base+f'/jobs/{job}/reviews',json=request(p,d)).json()['error']['code']=='DESIGN_INTENT_REQUIRED'
+    assert confirm_intent(c,base,job,d).status_code==201
     ctx=state(c,base,job,p); assert ctx['ready'] and not ctx['snapshot']['execution_ready']
     assert ctx['snapshot']['upstream_approval_id']==accepted.json()['id']
     assert ctx['snapshot']['design_digest']==d['design_digest']
+    assert ctx['snapshot']['intent_digest']
     assert c.post(base+f'/jobs/{job}/reviews',json={**request(p,d),'evidence':p['evidence']}).json()['error']['code']=='DESIGN_EVIDENCE_SERVER_ONLY'
     item=submit(c,base,job,request(p,d))
     assert approve(c,base,item).status_code==200
@@ -109,3 +123,44 @@ def test_formal_design_author_cannot_review_own_design(review_project):
     moved=c.post(base+f'/reviews/{item["id"]}/reassign',json={'reviewer_id':iid,'reason':'不同自然人覆核'},headers={'If-Match':'"1"'})
     assert moved.status_code==200,moved.text
     assert approve(independent,base,moved.json()).status_code==200
+
+
+def test_count_meaning_requires_explicit_matching_confirmation_and_new_version(review_project):
+    a,c,uid,base,job,p=review_project
+    data=payload(c,base,job,p['revision_id'])
+    data['design']['rules']=[{'id':'counts','op':'AGGREGATE','input':'input','requirement_ids':['R1'],
+        'groups':['id'],'metrics':[{'op':'COUNT_ROWS','source':None,
+            'output':field('row_count','INT64',nullable=False)}]}]
+    data['design']['output']='counts'
+    data['design']['target']['fields']=[field('id'),field('row_count','INT64',nullable=False)]
+    result=save(c,base,job,data); assert result.status_code==201,result.text
+    d=result.json(); route=base+f'/jobs/{job}/design'
+    assert approve(c,base,submit(c,base,job,p)).status_code==200
+    assert state(c,base,job,p)['blocking_reason']=='DESIGN_INTENT_REQUIRED'
+    listed=c.get(route+'/intent'); assert listed.status_code==200
+    assert listed.json()['metrics']==[{'rule_id':'counts','output':'row_count','operation':'COUNT_ROWS','source':None}]
+    wrong=[{'rule_id':'counts','output':'row_count','meaning':'COUNT_NON_NULL'}]
+    assert confirm_intent(c,base,job,d,wrong).json()['error']['code']=='DESIGN_INTENT_MISMATCH'
+    assert confirm_intent(c,base,job,d,[]).json()['error']['code']=='DESIGN_INTENT_MISMATCH'
+    correct=[{'rule_id':'counts','output':'row_count','meaning':'COUNT_ROWS'}]
+    key={'If-Match':'"1"','Idempotency-Key':'intent-count'}
+    body={'design_digest':d['design_digest'],'confirmed':True,'metrics':correct}
+    saved=c.post(route+f'/revisions/{d["id"]}/intent',json=body,headers=key)
+    assert saved.status_code==201,saved.text
+    assert c.post(route+f'/revisions/{d["id"]}/intent',json=body,headers=key).json()==saved.json()
+    assert c.post(route+f'/revisions/{d["id"]}/intent',json={**body,'metrics':wrong},headers=key).json()['error']['code']=='IDEMPOTENCY_MISMATCH'
+    assert state(c,base,job,p)['ready']
+    item=submit(c,base,job,request(p,d)); assert approve(c,base,item).status_code==200
+    with pytest.raises(psycopg.errors.CheckViolation),connect() as conn:
+        conn.execute('DELETE FROM design_intent_confirmations')
+    replacement=save(c,base,job,data,1); assert replacement.status_code==201,replacement.text
+    d2=replacement.json()
+    assert state(c,base,job,p)['blocking_reason']=='DESIGN_INTENT_REQUIRED'
+    assert c.post(route+f'/revisions/{d["id"]}/intent',json=body,headers={'If-Match':'"2"'}).json()['error']['code']=='DESIGN_CONTEXT_CHANGED'
+    other=a.post('/api/projects',json={'name':'other-intent','owner_id':uid}).json()['id']
+    assert c.get(f'/api/projects/{other}/jobs/{job}/design/intent').status_code==404
+    assert confirm_intent(c,base,job,d2,correct).status_code==201
+    assert state(c,base,job,p)['ready']
+    assert c.put(base+f'/members/{uid}',json={'roles':[]}).status_code==200
+    assert c.get(route+'/intent').status_code==403
+    assert confirm_intent(c,base,job,d2,correct).status_code==403

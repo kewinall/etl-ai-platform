@@ -17,6 +17,7 @@ from app.auth_api import router as auth_router
 from app.contracts import DomainError, domain_error
 from app.db import connect
 from app.design_api import router as design_router
+from app.design_intent_api import router as design_intent_router
 from app.evaluation_api import router as evaluation_router
 from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, RevisionView
 from app.parser_api import router as parser_router
@@ -37,6 +38,7 @@ app.add_exception_handler(DomainError, domain_error)
 app.include_router(auth_router)
 app.include_router(active_source_router)
 app.include_router(design_router)
+app.include_router(design_intent_router)
 app.include_router(evaluation_router)
 app.include_router(testset_router)
 app.include_router(revision_router)
