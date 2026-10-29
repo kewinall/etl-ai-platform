@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import psycopg
-from app import active_sources, ops_contract, source_intakes
+from app import active_sources, ops_contract, source_intakes, uploads
 from app.access import Actor
 from app.db import connect
 from app.identity import bootstrap_token
@@ -22,6 +22,7 @@ from test_design_versions import payload as design_payload
 from test_design_versions import save as save_design
 from test_evaluation_receipts import run as run_evaluation
 from test_reviews import approve, submit
+from test_source_contracts import CONTRACT
 from test_testsets import confirm, plan
 from test_testsets import save as save_testset
 from test_uploads import source
@@ -83,14 +84,32 @@ if mode=='seed':
             source_intakes.append(conn,actor,project_id,intake['id'],0,intake_raw)
             source_intakes.finalize(conn,actor,project_id,intake['id'])
         assert run_once(uuid4(),root/'scratch')
+        intake_route=base+f'/intakes/{intake["id"]}'
+        adoption=c.get(intake_route+'/adoption-context').json()
+        contract={**CONTRACT,'name':'File first recovery','owner_user_id':uid,'required':False,
+                  'fields':[{'name':'file_first_id','type':'STRING','nullable':False},
+                            {'name':'amount','type':'DECIMAL','precision':38,'scale':2}]}
+        adopted=c.post(intake_route+'/adopt',json={'fingerprint':adoption['fingerprint'],
+            'acknowledged':True,'contract':contract,'business_date':'2026-10-29','batch_code':'B01'})
+        assert adopted.status_code==201,adopted.text
+        adopted_upload=adopted.json()['upload']
+        assert run_once(uuid4(),root/'scratch-adopted')
+        owner_context=c.get(base+f'/uploads/{adopted_upload["id"]}/source-confirmation').json()
+        confirmed=c.post(base+f'/uploads/{adopted_upload["id"]}/source-confirmation',
+            json={'fingerprint':owner_context['fingerprint'],'acknowledged':True})
+        assert confirmed.status_code==201,confirmed.text
         c.close(); a.close()
 with connect() as conn:
     job=conn.execute("SELECT id,project_id FROM jobs WHERE name='Restore dataset'").fetchone()
     ready=active_sources.readiness(conn,job['project_id'],job['id'],'2026-10-29','B01')
     assert ready['status']=='READY_FOR_MANUAL_START' and ready['automatic_start'] is False
-    for table,count in [('source_validations',2),('source_confirmations',2),('source_intakes',1),('intake_chunks',1),('intake_validations',1),('parser_attempts',3),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
+    for table,count in [('source_uploads',3),('source_validations',3),('source_confirmations',3),('source_intakes',1),('intake_chunks',1),('intake_validations',1),('parser_attempts',4),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
         from psycopg import sql
         assert conn.execute(sql.SQL('SELECT count(*) n FROM {}').format(sql.Identifier(table))).fetchone()['n']==count
     assert not conn.execute("SELECT 1 FROM parser_attempts WHERE status!='COMPLETED'").fetchone()
     assert len(source_intakes.storage_manifest(conn))==2
+    adopted=conn.execute('SELECT * FROM source_uploads WHERE intake_id IS NOT NULL').fetchone()
+    intake=source_intakes.get(conn,adopted['project_id'],adopted['intake_id'])
+    assert uploads.path(adopted,adopted['original_id'])==source_intakes.path(intake,intake['original_id'])
+    assert uploads.path(adopted,adopted['original_id']).read_bytes()==b'file_first_id,amount\n003,30.75\n'
 print(json.dumps({'manifest':ops_contract.manifest(),'dataset_digest':ready['dataset_digest'],'status':ready['status']},sort_keys=True))

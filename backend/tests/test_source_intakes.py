@@ -12,6 +12,7 @@ from app.parse_worker import run_once
 from app.parser_reconcile import reconcile
 from test_auth import admin, auth_env, create_user
 from test_reviews import review_project
+from test_source_contracts import CONTRACT
 from test_uploads import source
 
 __all__=['admin','auth_env','review_project']
@@ -237,3 +238,66 @@ def test_file_first_intake_api_resumes_discovers_and_protects_original(review_pr
     assert c.get(route+'/discovery').status_code==403
     assert c.get(route+'/download').status_code==403
     assert c.post(route+'/finalize',json={},headers={'Idempotency-Key':'intake-api-seal'}).status_code==403
+
+
+def test_human_adoption_reuses_exact_original_then_requires_owner_confirmation(review_project,tmp_path):
+    _,c,uid,base,job,_=review_project
+    project=UUID(base.split('/')[-1]); actor=Actor(UUID(uid)); jid=UUID(job)
+    intake=sealed(actor,project,jid)
+    assert run_once(uuid4(),tmp_path/'discover')
+    route=base+'/intakes/'+intake['id']
+    context=c.get(route+'/adoption-context')
+    assert context.status_code==200 and context.json()['ready']
+    contract={**CONTRACT,'owner_user_id':uid}
+    data={'fingerprint':context.json()['fingerprint'],'acknowledged':True,'contract':contract,
+          'business_date':'2026-10-29','batch_code':'B01'}
+    assert c.post(route+'/adopt',json={**data,'acknowledged':False}).status_code==422
+    assert c.post(route+'/adopt',json={**data,'fingerprint':'0'*64}).json()['error']['code']=='INTAKE_ADOPTION_CHANGED'
+    assert c.post(route+'/adopt',json={**data,'contract':{**contract,'fields':contract['fields'][:1]}}).json()['error']['code']=='INTAKE_CONTRACT_MISMATCH'
+    assert c.post(route+'/adopt',json={**data,'contract':{**contract,'owner_user_id':None}}).json()['error']['code']=='SOURCE_OWNER_REQUIRED'
+    adopted=c.post(route+'/adopt',json=data,headers={'Idempotency-Key':'adopt-intake'})
+    assert adopted.status_code==201,adopted.text
+    result=adopted.json(); upload=result['upload']
+    assert result['automatic_start'] is False and upload['status']=='QUEUED'
+    assert upload['expected_digest']==intake['expected_digest']
+    assert c.post(route+'/adopt',json=data,headers={'Idempotency-Key':'adopt-intake'}).json()==result
+    assert c.post(route+'/adopt',json=data).json()['error']['code']=='INTAKE_ALREADY_ADOPTED'
+    assert c.get(route+'/adoption-context').json()['ready'] is False
+    with connect() as conn:
+        current_intake=source_intakes.get(conn,project,intake['id'])
+        source_row=uploads.get(conn,project,UUID(upload['id']))
+        assert source_row['original_id']==current_intake['original_id']
+        assert uploads.path(source_row,source_row['original_id'])==source_intakes.path(
+            current_intake,source_row['original_id'])
+        assert uploads.path(source_row,source_row['original_id']).read_bytes()==RAW
+        assert conn.execute('SELECT count(*) n FROM source_uploads WHERE intake_id=%s',
+                            (intake['id'],)).fetchone()['n']==1
+    assert run_once(uuid4(),tmp_path/'validate')
+    source_context=c.get(base+'/uploads/'+upload['id']+'/source-confirmation').json()
+    assert source_context['ready'] and source_context['can_confirm']
+    confirmation=c.post(base+'/uploads/'+upload['id']+'/source-confirmation',
+                        json={'fingerprint':source_context['fingerprint'],'acknowledged':True})
+    assert confirmation.status_code==201,confirmation.text
+    assert confirmation.json()['snapshot']['source_digest']==intake['expected_digest']
+
+
+def test_adoption_rechecks_original_and_current_authority(review_project,tmp_path):
+    _,c,uid,base,job,_=review_project
+    project=UUID(base.split('/')[-1]); actor=Actor(UUID(uid)); jid=UUID(job)
+    intake=sealed(actor,project,jid)
+    assert run_once(uuid4(),tmp_path/'discover')
+    route=base+'/intakes/'+intake['id']
+    fingerprint=c.get(route+'/adoption-context').json()['fingerprint']
+    data={'fingerprint':fingerprint,'acknowledged':True,
+          'contract':{**CONTRACT,'owner_user_id':uid},'business_date':'2026-10-29','batch_code':'B01'}
+    with connect() as conn:
+        row=source_intakes.get(conn,project,intake['id'])
+        original=source_intakes.path(row,row['original_id'])
+    original.chmod(0o600); original.write_bytes(b'tampered')
+    assert c.post(route+'/adopt',json=data).json()['error']['code']=='UPLOAD_INTEGRITY'
+    with connect() as conn:
+        assert not conn.execute('SELECT 1 FROM source_uploads WHERE intake_id=%s',(intake['id'],)).fetchone()
+        assert not conn.execute('SELECT 1 FROM sources WHERE project_id=%s',(project,)).fetchone()
+    original.write_bytes(RAW)
+    assert c.put(base+f'/members/{uid}',json={'roles':[]}).status_code==200
+    assert c.post(route+'/adopt',json=data).status_code==403

@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from app import service, source_intakes, uploads
+from app import intake_adoption, service, source_intakes, uploads
 from app.access import Actor, authorize, authorize_data, current_actor
 from app.contracts import DomainError
 from app.db import connect
@@ -107,6 +107,24 @@ def discovery(project_id: UUID,intake_id: UUID,actor: Identity):
         return {'status':'UNKNOWN' if attempt and attempt['status']=='UNKNOWN' else intake['status'],
                 'attempt':attempt,'receipt':masked_receipt(receipt) if receipt else None,
                 'contract_effect':'NONE_UNTIL_HUMAN_SAVE'}
+
+
+@router.get('/intakes/{intake_id}/adoption-context')
+def adoption_context(project_id: UUID,intake_id: UUID,actor: Identity):
+    with connect() as conn:
+        return intake_adoption.context(conn,actor,project_id,intake_id)
+
+
+@router.post('/intakes/{intake_id}/adopt',status_code=201)
+def adopt(project_id: UUID,intake_id: UUID,data: intake_adoption.AdoptInput,actor: Identity,key: Key=None):
+    if not data.acknowledged:
+        raise DomainError(422,'INTAKE_ACKNOWLEDGEMENT_REQUIRED','請先核對原檔、欄位契約與資料負責人。')
+    payload=data.model_dump()
+    value,status=service.command(actor,project_id,key,
+        {'operation':'adopt_intake','intake_id':str(intake_id),**payload},
+        lambda conn:intake_adoption.adopt(conn,actor,project_id,intake_id,payload),
+        roles=uploads.ROLES,data=True)
+    return JSONResponse(jsonable_encoder(value),status_code=status)
 
 
 @router.get('/intakes/{intake_id}/download')

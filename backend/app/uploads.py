@@ -36,6 +36,9 @@ class UploadInput(StrictInput):
 
 
 def path(row,object_id):
+    if row.get('intake_id') is not None:
+        root=Path(os.environ.get('ETL_AI_ARTIFACT_ROOT','/var/lib/etl-ai/artifacts'))/'intakes'
+        return root/str(row['project_id'])/str(row['job_id'])/str(row['intake_id'])/str(object_id)
     root=Path(os.environ.get('ETL_AI_ARTIFACT_ROOT','/var/lib/etl-ai/artifacts'))/'sources'
     return root/str(row['project_id'])/str(row['job_id'])/str(row['source_id'])/str(row['id'])/str(object_id)
 
