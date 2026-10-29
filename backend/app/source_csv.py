@@ -3,6 +3,7 @@ import codecs
 import hashlib
 
 from app.contracts import DomainError
+from app.source_inference import Inference
 from app.source_preview import Preview
 from app.source_types import parse_cell, reject
 
@@ -104,13 +105,15 @@ def inspect_csv(stream, fields, preview_limit=20):
     if header!=names:
         reject('CSV_HEADER_MISMATCH','CSV 欄名、欄數及順序必須與來源契約一致。',None,1)
     count=0
-    preview=Preview()
+    preview=Preview(); inference=Inference(names)
     for row in rows:
         count+=1
         if len(row)!=len(fields):
             reject('CSV_ROW_WIDTH','資料列欄數與契約不一致。',None,count+1)
+        inference.observe(row)
         typed=[parse_cell(value,field,count+1) for value,field in zip(row,fields,strict=True)]
         if len(preview)<preview_limit:
             preview.append(dict(zip(names,typed,strict=True)))
     return {'format':'CSV','digest':hasher.hexdigest(),**stats,'row_count':count,'preview':preview,
+            'type_suggestions':inference.snapshot(),
             'preview_truncated':len(preview)<count}

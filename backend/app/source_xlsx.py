@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 from app.contracts import DomainError
+from app.source_inference import Inference
 from app.source_preview import Preview
 from app.source_types import parse_cell, reject
 from app.source_xml import fragments, invalid
@@ -259,9 +260,11 @@ def inspect_sheet(archive,sheet,db,fields,header_row,last_row,preview_limit):
     from app.source_types import SourceField
     names=[f.name for f in fields]
     previous=0; range_previous=header_row; count=0; header_seen=False; preview=Preview(); numeric_cells=0
+    inference=Inference(names)
     first_merge=None
     def add(values,row):
         nonlocal count
+        inference.observe(values)
         typed=[parse_cell(value,field,row) for value,field in zip(values,fields,strict=True)]
         count+=1
         if len(preview)<preview_limit:
@@ -334,4 +337,5 @@ def inspect_sheet(archive,sheet,db,fields,header_row,last_row,preview_limit):
     if first_merge is not None and first_merge<=(last_row if last_row is not None else previous):
         reject('XLSX_MERGED_DATA','來源資料矩形內不允許合併儲存格。',None,first_merge)
     return {'row_count':count,'preview':preview,'preview_truncated':len(preview)<count,'numeric_cells':numeric_cells,
+            'type_suggestions':inference.snapshot(),
             'range_end':last_row if last_row is not None else previous}

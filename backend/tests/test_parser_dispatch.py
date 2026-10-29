@@ -35,6 +35,7 @@ def test_real_worker_receipt_permissions_and_immutability(review_project,tmp_pat
     data=r.json()
     assert data['status']=='VALID',data
     assert data['receipt']['result']['result']['row_count']==1
+    assert [item['type'] for item in data['receipt']['result']['result']['type_suggestions']['fields']]==['STRING','DECIMAL']
     assert 'lease_token' not in data['attempt']
     assert not run_once(uuid4(),tmp_path/'scratch')
     assert a.get(route+'/validation').status_code==403
@@ -55,6 +56,7 @@ def test_structure_and_masked_preview_remain_visible_without_sample_grant(review
     assert masked.status_code==200,masked.text
     assert masked.json()['sample_view']=='masked' and not masked.json()['can_reveal']
     assert masked.json()['receipt']['result']['result']['preview'][0]['amount']=='[遮蔽]'
+    assert masked.json()['receipt']['result']['result']['type_suggestions']['fields'][1]['type']=='DECIMAL'
     assert limited.get(route+'/validation?reveal=true').json()['error']['code']=='SOURCE_DATA_ACCESS_DENIED'
     assert limited.get(route+'/download').status_code==403
     assert c.put(base+f'/members/{user_id}',json={'roles':['editor','data_reader']}).status_code==200
@@ -66,6 +68,28 @@ def test_structure_and_masked_preview_remain_visible_without_sample_grant(review
     assert limited.get(route+'/validation?reveal=true').status_code==403
     assert limited.get(route+'/download').status_code==403
     assert limited.get(route+'/validation').json()['receipt']['result']['result']['preview'][0]['amount']=='[遮蔽]'
+
+
+def test_inferred_type_is_not_an_effective_contract_until_human_save(review_project,tmp_path):
+    _,c,_,base,job,_=review_project
+    first=c.post(base+f'/jobs/{job}/sources',json={**CONTRACT,'fields':[
+        {'name':'id','type':'STRING','nullable':False},{'name':'amount','type':'STRING'}]})
+    assert first.status_code==201,first.text
+    source_id=first.json()['source_id']
+    upload=start(c,base,first.json(),RAW)
+    route=base+'/uploads/'+upload['id']
+    assert put(c,route+'/chunks/0',content=RAW).status_code==200
+    assert c.post(route+'/finalize',json={}).status_code==200
+    assert run_once(uuid4(),tmp_path/'scratch')
+    suggestion=c.get(route+'/validation').json()['receipt']['result']['result']['type_suggestions']
+    assert suggestion['fields'][1]['type']=='DECIMAL'
+    assert suggestion['contract_effect']=='NONE_UNTIL_HUMAN_SAVE'
+    current=c.get(base+f'/sources/{source_id}').json()
+    assert current['version']==1 and current['contract']['fields'][1]['type']=='STRING'
+    saved=c.post(base+f'/sources/{source_id}/revisions',json=CONTRACT,headers={'If-Match':'"1"'})
+    assert saved.status_code==201,saved.text
+    assert c.get(base+f'/sources/{source_id}').json()['contract']['fields'][1]['type']=='DECIMAL'
+    assert c.get(route).json()['contract_revision_id']==first.json()['id']
 
 
 def test_single_claim_expiry_retains_slot_and_rejects_old_worker(review_project):

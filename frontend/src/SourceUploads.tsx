@@ -3,11 +3,13 @@ import { api } from './api'
 import { hashFile } from './fileHash'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
-type Source = { id: string; head_revision_id: string; contract: { name: string; format: 'CSV' | 'XLSX' } }
+type Source = { id: string; head_revision_id: string; contract: { name: string; format: 'CSV' | 'XLSX'; fields: { name: string; type: string }[] } }
 type Upload = { id: string; source_id: string; contract_revision_id: string; filename: string; status: string;
   business_date: string; batch_code: string; received_bytes: number; expected_bytes: number; expected_digest: string; original_id: string | null }
 type Validation = { status: string; sample_view: 'masked' | 'original'; can_reveal: boolean; attempt: { error_code: string | null } | null;
-  receipt: { result: { code?: string; details?: Record<string, unknown>; result?: { row_count: number; preview: Record<string, unknown>[]; preview_truncated: boolean } } } | null }
+  receipt: { result: { code?: string; details?: Record<string, unknown>; result?: { row_count: number; preview: Record<string, unknown>[]; preview_truncated: boolean;
+    type_suggestions?: { sampled_rows: number; truncated_fields: boolean; fields: { name: string; type: string; observed_null: boolean;
+      sampled_non_null: number; sampled_null: number; precision?: number; scale?: number; timezone_required?: boolean }[] } } } } | null }
 type Readiness = { status: string; dataset_digest: string | null; missing_sources: string[]; invalid_sources: string[] }
 const labels: Record<string, string> = { UPLOADING: '上傳中／可續傳', QUEUED: '等待解析', PARSING: '解析中', VALID: '驗證通過', INVALID: '資料驗證未通過', UNKNOWN: '失聯待核對', ABANDONED: '已核對結案', EXPIRED: '上傳逾時', CANCELLED: '已取消' }
 const readyLabels: Record<string, string> = { BLOCKED_NO_SOURCE: '尚無來源規格', BLOCKED_MISSING_SOURCE: '必填來源尚未選齊', BLOCKED_SOURCE_VALIDATION: '選用來源需重新驗證', READY_FOR_MANUAL_START: '來源已到齊，等待手動啟動' }
@@ -107,6 +109,7 @@ export function SourceUploads({ base, jobId, sources, canUpload, canReadData, ed
     setFile(null); setInputKey(n => n + 1); setConfirmed(false); setProgress('')
   }
   const preview = validation?.receipt?.result.result
+  const suggestions = preview?.type_suggestions
   return <section aria-label="來源檔案與批次"><hr/><h3>來源檔案與批次</h3><p className="muted fine">先選來源、資料日期與批次，再選擇 CSV／Excel。上傳只保存與驗證資料，不會自動執行 ETL。</p>
     <ErrorBox error={a.error}/>{a.message && <p className="notice" role="status">{a.message}</p>}
     <fieldset disabled={a.busy || Boolean(current)} className="intake-form"><legend>指定來源與批次</legend><div className="grid">
@@ -130,6 +133,9 @@ export function SourceUploads({ base, jobId, sources, canUpload, canReadData, ed
       {validation?.receipt && canReadData && validation.can_reveal && <button disabled={a.busy} onClick={() => { setValidation(null); setReveal(value => !value) }}>{validation.sample_view === 'original' ? '隱藏原始樣本' : '查看原始樣本'}</button>}
       {validation?.receipt && <p className="fine">{validation.sample_view === 'original' ? '目前顯示原始樣本，僅限有資料讀取資格的成員。' : '樣本值已遮蔽；欄位與驗證筆數可供核對。'}</p>}
       {preview && <><p>驗證筆數：{preview.row_count.toLocaleString()}{preview.preview_truncated ? '（下方僅顯示部分預覽）' : ''}</p><div className="table-wrap" tabIndex={0} aria-label="資料預覽"><table><thead><tr>{Object.keys(preview.preview[0] ?? {}).map(k => <th key={k}>{k}</th>)}</tr></thead><tbody>{preview.preview.map((row, index) => <tr key={index}>{Object.entries(row).map(([key, value]) => <td key={key}><code>{value === null ? 'NULL' : JSON.stringify(value)}</code></td>)}</tr>)}</tbody></table></div></>}
+      {suggestions && <details><summary>欄位型別建議（取樣 {suggestions.sampled_rows} 列）</summary><p className="muted fine">這些建議尚未套用，不會改變來源規格。取樣未見空值不代表欄位不允許空值。請核對完整資料與欄位用途，再到上方「修改來源規格」人工保存；變更後原上傳需依新規格重新驗證。</p>
+        {suggestions.truncated_fields && <p className="notice">欄位過多，僅顯示前 1,024 欄的建議。</p>}
+        <div className="table-wrap" tabIndex={0}><table aria-label="欄位型別建議"><thead><tr><th>欄位</th><th>目前型別</th><th>建議型別</th><th>取樣</th></tr></thead><tbody>{suggestions.fields.map(field => <tr key={field.name}><td>{field.name}</td><td>{source?.contract.fields.find(c => c.name === field.name)?.type ?? '—'}</td><td>{field.sampled_non_null ? `${field.type}${field.type === 'DECIMAL' ? ` (${field.precision}, ${field.scale})` : ''}${field.timezone_required ? '（請確認時區）' : ''}` : '樣本不足'}{field.observed_null ? ' · 含空值' : ''}</td><td>{field.sampled_non_null} 有值／{field.sampled_null} 空值</td></tr>)}</tbody></table></div></details>}
       <div className="actions">{canReadData && current.original_id && <a href={'/api' + base + '/uploads/' + current.id + '/download'}>下載保存的原檔</a>}
         {editable && current.status === 'VALID' && <button className="primary" disabled={a.busy || !readiness || selection?.upload_id === current.id} onClick={() => void a.run(async () => {
           try { await send(base + '/sources/' + sourceId + '/active-upload', 'POST', { business_date: date, batch_code: batch, upload_id: current.id }, selection?.version ?? 0); a.setMessage('已選用此版本，沒有自動派工。') }
