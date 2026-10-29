@@ -9,7 +9,7 @@ preflight:
 	python3 scripts/preflight.py
 
 check:
-	$(BACKEND_RUN) sh -c 'pip install --quiet -r backend/requirements-dev.lock && python -m compileall -q backend/app && ruff check backend scripts && python scripts/export_openapi.py --check && python scripts/export_design_schema.py --check'
+	$(BACKEND_RUN) sh -c 'pip install --quiet -r backend/requirements-dev.lock && python -m compileall -q backend/app && ruff check backend scripts && python scripts/export_openapi.py --check && python scripts/export_design_schema.py --check && python scripts/export_ai_schema.py --check'
 	npm --prefix frontend ci
 	npm --prefix frontend run check
 

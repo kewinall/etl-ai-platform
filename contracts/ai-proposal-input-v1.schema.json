@@ -1,0 +1,101 @@
+{
+  "$defs": {
+    "SourceField": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "SourceField",
+      "type": "object"
+    },
+    "SourceSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/SourceField"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "fields"
+      ],
+      "title": "SourceSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "data_policy": {
+      "const": "SYNTHETIC",
+      "title": "Data Policy",
+      "type": "string"
+    },
+    "requirements_text": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Requirements Text",
+      "type": "string"
+    },
+    "revision_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Revision Digest",
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceSummary"
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "version": {
+      "const": "p3-proposal-input-v1",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "data_policy",
+    "revision_digest",
+    "requirements_text",
+    "sources"
+  ],
+  "title": "ProposalInput",
+  "type": "object"
+}

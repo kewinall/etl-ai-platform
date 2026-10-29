@@ -1,0 +1,17 @@
+# P3-01 受控模型閘道：第一批契約
+
+本批只建立獨立 worker 將使用的 Codex CLI adapter 與版本化 JSON Schema，尚未加入 API、佇列、正式 AI worker 或模型呼叫；因此 S4–S7 仍顯示未就緒。`P3-01` 只有在專用 worker、訂閱登入、合成資料實際呼叫、佇列與重啟／失聯驗收完成後才可標為通過。
+
+## 輸入與輸出
+
+- `contracts/ai-proposal-input-v1.schema.json` 限合成資料、需求文字、至多兩份來源的欄名／型別／說明、固定 revision digest；不接受樣本值、原檔或任意擴充欄位。
+- `contracts/ai-proposal-v1.schema.json` 限摘要、歧義、補問、支援的規則類型、未支援事項與依據。AI 回應只當候選提案，不能改 revision、核准、派工或執行 SQL／Hop。
+- `scripts/export_ai_schema.py --check` 加入本機與 CI，確保版控 Schema 與 Pydantic 模型一致。
+
+## 執行邊界
+
+`backend/app/ai_gateway.py` 要求明確固定 model、專用且權限受限的 `CODEX_HOME`、獨立工作目錄。以 argv 和 stdin 呼叫 `codex exec`，啟用 JSONL、ephemeral、忽略個人設定／規則、read-only sandbox 與固定輸出 Schema；子程序只繼承四個必要環境變數，不帶 API key、資料庫密碼或主機設定。輸入上限 128,000 bytes、結果 1,000,000 bytes、事件 8,000,000 bytes、最長 600 秒；超時先停止整個子程序群並確認結束，結果缺失或能力碼超界會拒絕。用量沒有回報時保留 `unknown` 語意，不填 0。
+
+後續 worker 容器必須只掛其專用登入資料與當次合成輸入，不能掛原檔、專案 repo、Docker socket 或資料庫密碼；API 不直接執行 CLI。訂閱登入使用專用 worker 的官方流程，不能複製主機個人 `auth.json`，也不能自動切換成 API key 計費。正式資料外送需另有核定清單與目的限制。CLI 旗標與 ChatGPT 登入方式依 [OpenAI Docs：非互動模式](https://learn.chatgpt.com/docs/non-interactive-mode)及[OpenAI Docs：Authentication](https://learn.chatgpt.com/docs/auth)核對；本機 CLI 0.162.1 的 `exec --help` 列出本批使用的旗標。
+
+驗證：`backend/tests/test_ai_gateway.py` 使用假 CLI，檢查 argv、最小環境、Schema、輸入政策、能力碼拒絕、超時清理與大小上限。真正模型輸出品質、額度、登入與網路治理尚未由此測試證明。
