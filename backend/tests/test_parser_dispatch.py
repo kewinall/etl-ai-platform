@@ -151,3 +151,46 @@ def test_explicit_reconcile_requires_pause_stop_and_epoch_no_replay(review_proje
         audit=conn.execute("SELECT * FROM audit_events WHERE kind='parser_reconciled'").fetchall()
         assert len(audit)==1 and audit[0]['actor_id']==operator
         assert audit[0]['payload']['operator']=='local_host'
+
+
+def test_projects_rotate_and_each_project_preserves_fifo(review_project):
+    a,c,uid,base,job,_=review_project
+    other=a.post('/api/projects',json={'name':'Second queue','owner_id':uid}).json()['id']
+    other_base=f'/api/projects/{other}'
+    other_job=c.post(other_base+'/jobs',json={'name':'Second job'}).json()['id']
+    # Earlier project has two queued uploads before the other project arrives.
+    _,first,_=sealed(c,base,job)
+    _,second,_=sealed(c,base,job)
+    _,third,_=sealed(c,other_base,other_job)
+    _,fourth,_=sealed(c,other_base,other_job)
+    observed=[]
+    for _ in range(4):
+        claim=parser_dispatch.claim(uuid4())
+        assert claim and claim['precheck_error'] is None
+        observed.append(str(claim['upload']['id']))
+        # This tests scheduling only; no successful parse evidence is fabricated.
+        assert parser_dispatch.finish(claim['attempt'],{'valid':False,'code':'CSV_INVALID'})['status']=='INVALID'
+    assert observed==[first['id'],third['id'],second['id'],fourth['id']]
+    assert parser_dispatch.claim(uuid4()) is None
+
+
+@pytest.mark.parametrize('when',['queued','running'])
+@pytest.mark.parametrize('change',['membership','disabled','eligibility'])
+def test_revocation_before_or_during_parse_never_creates_valid_receipt(review_project,when,change):
+    a,c,uid,base,job,_=review_project
+    _,u,_=sealed(c,base,job)
+    claim=parser_dispatch.claim(uuid4()) if when=='running' else None
+    if change=='membership':
+        assert c.put(base+f'/members/{uid}',json={'roles':['reviewer']}).status_code==200
+    else:
+        assert a.put(f'/api/admin/users/{uid}',json={'active':change!='disabled','is_admin':False,
+            'eligible_roles':[] if change=='eligibility' else ['project_admin','editor','reviewer']}).status_code==200
+    if claim is None:
+        claim=parser_dispatch.claim(uuid4())
+        assert claim['precheck_error']=='UPLOAD_AUTHORITY_CHANGED'
+    assert parser_dispatch.finish(claim['attempt'],{'valid':True,'result':{}})['status']=='INVALID'
+    with connect() as conn:
+        receipt=conn.execute('SELECT valid,result FROM source_validations WHERE upload_id=%s',(u['id'],)).fetchone()
+        assert not receipt['valid'] and receipt['result']['code']=='UPLOAD_AUTHORITY_CHANGED'
+        assert conn.execute('SELECT count(*) n FROM active_sources').fetchone()['n']==0
+    assert parser_dispatch.claim(uuid4()) is None
