@@ -23,7 +23,7 @@ until docker exec "$run_id-db" pg_isready -U postgres -d etl_ai_test >/dev/null;
 done
 docker run --rm --name "$run_id-test" --network "$run_id" --memory 768m \
     -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
-    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_reviews.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py
+    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_reviews.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py
 # Restore into a new DB, verify schema/content fingerprints and idempotent migration.
 docker exec "$run_id-db" pg_dump -U postgres -Fc etl_ai_test > "/tmp/$run_id.dump"
 docker exec "$run_id-db" createdb -U postgres etl_ai_restored
@@ -32,6 +32,10 @@ docker run --rm --network "$run_id" -e ETL_AI_DATABASE_URL=postgresql://postgres
     "$run_id-test" python -m app.migrate
 before=$(docker exec "$run_id-db" psql -U postgres -d etl_ai_test -Atc "SELECT md5(string_agg(row_to_json(r)::text,'' ORDER BY id)) FROM revisions r")
 after=$(docker exec "$run_id-db" psql -U postgres -d etl_ai_restored -Atc "SELECT md5(string_agg(row_to_json(r)::text,'' ORDER BY id)) FROM revisions r")
+test -n "$before"
+test "$before" = "$after"
+before=$(docker exec "$run_id-db" psql -U postgres -d etl_ai_test -Atc "SELECT md5(string_agg(row_to_json(r)::text,'' ORDER BY id)) FROM source_revisions r")
+after=$(docker exec "$run_id-db" psql -U postgres -d etl_ai_restored -Atc "SELECT md5(string_agg(row_to_json(r)::text,'' ORDER BY id)) FROM source_revisions r")
 test -n "$before"
 test "$before" = "$after"
 printf '%s\n' 'PostgreSQL integration and independent database restore PASS'

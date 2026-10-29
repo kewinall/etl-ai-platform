@@ -19,6 +19,7 @@ from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, Revisi
 from app.queue_api import router as queue_router
 from app.review_api import router as review_router
 from app.revision_api import router as revision_router
+from app.source_api import router as source_router
 from app.todos import router as todo_router
 
 app = FastAPI(title="ETL AI Platform", version="0.1.0", responses={
@@ -30,6 +31,7 @@ app.include_router(revision_router)
 app.include_router(queue_router)
 app.include_router(review_router)
 app.include_router(todo_router)
+app.include_router(source_router)
 Identity = Annotated[Actor, Depends(current_actor)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key")]
 

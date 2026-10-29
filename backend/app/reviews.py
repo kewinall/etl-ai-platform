@@ -77,7 +77,12 @@ def snapshot(conn, project_id, job_id, revision_id, environment_id, stage, evide
     proof = evidence_snapshot(conn,project_id,revision_id,evidence)
     if STAGES[stage][1] not in {item['kind'] for item in proof}:
         raise DomainError(409,'EVIDENCE_REQUIRED','缺少此階段必要證據。')
-    return {'project_id':str(project_id),'job_id':str(job_id),'revision_id':str(revision_id),
+    source_contracts = conn.execute('''SELECT s.id source_id,r.id revision_id,r.digest FROM sources s
+        JOIN source_revisions r ON r.id=s.head_revision_id
+        WHERE s.project_id=%s AND s.job_id=%s ORDER BY s.id''',(project_id,job_id)).fetchall()
+    source_snapshot = {'source_contracts':[{k:str(v) for k,v in row.items()} for row in source_contracts]} if source_contracts else {}
+    return {**source_snapshot,
+            'project_id':str(project_id),'job_id':str(job_id),'revision_id':str(revision_id),
             'revision_digest':revision['digest'],'environment_id':str(environment_id),
             'environment_digest':digest({'id':str(env['id']),'name':env['name'],'mode':env['mode']}),
             'mode':env['mode'],'stage':stage,'evidence':proof}
@@ -182,15 +187,15 @@ def reassign(conn,actor,project_id,review_id,etag,reviewer_id,reason):
     return updated
 
 
-def invalidate_revision(conn,actor,project_id,job_id,new_revision_id,old_spec,new_spec):
+def invalidate_revision(conn,actor,project_id,job_id,new_revision_id,old_spec,new_spec,reason='REVISION_CHANGED'):
     changed = {k for k in set(old_spec)|set(new_spec) if digest(old_spec.get(k))!=digest(new_spec.get(k))}
     restart = 4 if changed and changed <= {'datasets','oracle'} else 3 if changed and changed <= {'mapping','transforms'} else 2
     # Every approval binds exact bytes/revision. Even a semantic carry-forward
     # requires a new snapshot; never silently copy approval to a new revision.
     rows = conn.execute('''INSERT INTO approval_invalidations(approval_id,project_id,new_revision_id,reason,semantic_restart_stage)
-        SELECT a.id,a.project_id,%s,'REVISION_CHANGED',%s FROM approvals a JOIN review_items r ON r.id=a.review_id
+        SELECT a.id,a.project_id,%s,%s,%s FROM approvals a JOIN review_items r ON r.id=a.review_id
         WHERE r.project_id=%s AND r.job_id=%s ON CONFLICT DO NOTHING RETURNING approval_id''',
-        (new_revision_id,restart,project_id,job_id)).fetchall()
+        (new_revision_id,reason,restart,project_id,job_id)).fetchall()
     conn.execute("UPDATE review_items SET status='SUPERSEDED',version=version+1 WHERE project_id=%s AND job_id=%s AND status='PENDING'",(project_id,job_id))
     conn.execute('''UPDATE work_items w SET closed_at=now(),version=w.version+1 FROM review_items r
         WHERE w.review_id=r.id AND r.project_id=%s AND r.job_id=%s AND r.status='SUPERSEDED' AND w.closed_at IS NULL''',
