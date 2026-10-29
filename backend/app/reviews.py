@@ -46,7 +46,7 @@ def evidence_snapshot(conn, project_id, revision_id, evidence):
     return sorted(result,key=lambda item:item['artifact_id'])
 
 
-def snapshot(conn, project_id, job_id, revision_id, environment_id, stage, evidence):
+def snapshot(conn, project_id, job_id, revision_id, environment_id, stage, evidence, design_revision_id=None):
     current = job(conn,project_id,job_id,lock=True)
     if current['head_revision_id'] != revision_id:
         raise DomainError(409,'STALE_REVISION','此頁修訂已過期，請重新載入。')
@@ -59,8 +59,11 @@ def snapshot(conn, project_id, job_id, revision_id, environment_id, stage, evide
         raise DomainError(422,'STAGE_INVALID','階段不可核准。')
     # These capabilities need actual platform-produced proof in P2–P5.
     # Uploaded text must never masquerade as a verifier or release manifest.
-    if stage>=3:
+    if stage>=4:
         raise DomainError(409,'CAPABILITY_NOT_READY','此階段尚未就緒，等待設計／執行／交付能力及可信證據。',stage=f'S{stage}')
+    if stage==3:
+        from app.design_reviews import snapshot as design_snapshot
+        return design_snapshot(conn,project_id,job_id,revision,env,current,design_revision_id,evidence,snapshot)
     spec = revision['spec']
     def text(value):
         return isinstance(value,str) and bool(value.strip())
@@ -88,12 +91,23 @@ def snapshot(conn, project_id, job_id, revision_id, environment_id, stage, evide
             'mode':env['mode'],'stage':stage,'evidence':proof}
 
 
-def submit(conn, actor, project_id, job_id, revision_id, environment_id, stage, evidence, reviewer_id, due_at):
+def submit(conn, actor, project_id, job_id, revision_id, environment_id, stage, evidence, reviewer_id, due_at, design_revision_id=None):
     authorize(conn,actor,project_id,write=True)
     authorize_environment(conn,Actor(reviewer_id),project_id,environment_id,'review')
-    snap = snapshot(conn,project_id,job_id,revision_id,environment_id,stage,evidence)
-    existing = conn.execute("SELECT status FROM review_items WHERE job_id=%s AND environment_id=%s AND revision_id=%s AND stage=%s AND status IN ('PENDING','APPROVED')",
+    snap = snapshot(conn,project_id,job_id,revision_id,environment_id,stage,evidence,design_revision_id)
+    existing = conn.execute("SELECT id,status,fingerprint FROM review_items WHERE job_id=%s AND environment_id=%s AND revision_id=%s AND stage=%s AND status IN ('PENDING','APPROVED')",
                             (job_id,environment_id,revision_id,stage)).fetchone()
+    if existing and stage==3 and existing['fingerprint']!=digest(snap):
+        conn.execute('''INSERT INTO approval_invalidations(approval_id,project_id,new_revision_id,reason,semantic_restart_stage)
+            SELECT a.id,a.project_id,%s,'DESIGN_REVIEW_CONTEXT_CHANGED',3 FROM approvals a JOIN review_items r ON r.id=a.review_id
+            WHERE r.project_id=%s AND r.job_id=%s AND r.environment_id=%s AND r.stage>=3 ON CONFLICT DO NOTHING''',
+            (revision_id,project_id,job_id,environment_id))
+        conn.execute("UPDATE review_items SET status='SUPERSEDED',version=version+1 WHERE project_id=%s AND job_id=%s AND environment_id=%s AND stage>=3 AND status IN ('PENDING','APPROVED')",(project_id,job_id,environment_id))
+        conn.execute('''UPDATE work_items w SET closed_at=now(),version=w.version+1 FROM review_items r
+            WHERE w.review_id=r.id AND r.project_id=%s AND r.job_id=%s AND r.environment_id=%s
+            AND r.stage>=3 AND r.status='SUPERSEDED' AND w.closed_at IS NULL''',(project_id,job_id,environment_id))
+        emit(conn,actor.id,project_id,'design_review_context_changed',existing['id'],{'semantic_restart_stage':3})
+        existing=None
     if existing:
         raise DomainError(409,'REVIEW_ALREADY_EXISTS','此修訂已有待審或已核准項目。')
     row = conn.execute('''INSERT INTO review_items(id,project_id,job_id,revision_id,environment_id,mode,stage,
@@ -139,12 +153,15 @@ def pending(conn,actor,project_id,review_id,etag,fingerprint):
 
 def approve(conn,actor,project_id,review_id,etag,fingerprint):
     row = pending(conn,actor,project_id,review_id,etag,fingerprint)
-    snap = snapshot(conn,project_id,row['job_id'],row['revision_id'],row['environment_id'],row['stage'],row['snapshot']['evidence'])
+    snap = snapshot(conn,project_id,row['job_id'],row['revision_id'],row['environment_id'],row['stage'],row['snapshot']['evidence'],row['snapshot'].get('design_revision_id'))
     if digest(snap)!=row['fingerprint']:
         raise DomainError(409,'SNAPSHOT_CHANGED','環境或證據已改變，請重新送審。')
     reviewer = valid_actor(conn,actor)
     authors = conn.execute('''SELECT u.person_id FROM users u WHERE u.id=%s OR u.id=(SELECT created_by FROM revisions WHERE id=%s)''',
                            (row['submitted_by'],row['revision_id'])).fetchall()
+    if row['stage']==3:
+        authors+=conn.execute('SELECT u.person_id FROM users u JOIN design_revisions d ON d.created_by=u.id WHERE d.id=%s',
+                              (row['snapshot']['design_revision_id'],)).fetchall()
     if row['mode']=='PRODUCTION' and reviewer['person_id'] in {a['person_id'] for a in authors}:
         raise DomainError(403,'DISTINCT_PERSON_REQUIRED','正式模式須由不同自然人覆核。')
     approval = conn.execute('''INSERT INTO approvals(id,project_id,review_id,reviewer_id,reviewer_person_id,fingerprint,mode)

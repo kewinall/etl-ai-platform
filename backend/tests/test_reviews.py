@@ -44,6 +44,11 @@ def approve(c,base,item,**kwargs):
 def test_trial_approval_atomic_snapshot_and_idempotency(review_project):
     a,c,_,base,job,p = review_project
     item = submit(c,base,job,p)
+    from app.contracts import digest
+    with connect() as conn:
+        stored=conn.execute("SELECT digest FROM control_commands WHERE response->>'id'=%s",(item['id'],)).fetchone()
+        legacy={'operation':'submit_review','project_id':base.split('/')[-1],'job_id':job,**p,'due_at':None}
+        assert stored['digest']==digest(legacy)
     assert a.get(base+'/reviews').status_code == 403
     key = str(uuid4())
     r = approve(c,base,item,**{'Idempotency-Key':key})
@@ -59,7 +64,8 @@ def test_trial_approval_atomic_snapshot_and_idempotency(review_project):
         conn.execute("UPDATE approvals SET mode='PRODUCTION'")
     stages = c.get(base+f'/jobs/{job}/stages').json()['stages']
     assert [s['stage'] for s in stages]==[f'S{i}' for i in range(1,8)]
-    assert all(s['blocking_reason']=='CAPABILITY_NOT_READY' for s in stages[2:])
+    assert stages[2]['blocking_reason']=='ENVIRONMENT_REQUIRED'
+    assert all(s['blocking_reason']=='CAPABILITY_NOT_READY' for s in stages[3:])
 
 
 def test_missing_tampered_cross_revision_and_future_evidence(review_project):

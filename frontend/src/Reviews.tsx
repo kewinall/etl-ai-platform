@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, type Context, type Environment, type Job, type Review, type Revision, type User } from './api'
+import { DesignPreview, type DesignVersion } from './DesignPreview'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
 const names: Record<string, string> = { PENDING: '待審核', APPROVED: '已核准', RETURNED: '已退回', SUPERSEDED: '已被新修訂取代' }
@@ -26,11 +27,22 @@ function ReviewCard({ item, base, context, user, job, onDone }: { item: Review; 
   const [reviewer, setReviewer] = useState('')
   const [spec, setSpec] = useState<unknown>(null)
   const [diff, setDiff] = useState<unknown>(null)
+  const [design, setDesign] = useState<DesignVersion | null>(null)
   const [confirmed, setConfirmed] = useState(false)
   const available = item.status === 'PENDING' && !item.invalidation_reason && job?.head_revision_id === item.revision_id
   const mayReview = available && item.assigned_to === user.id && context.roles.includes('reviewer') && context.grants.some(g => g.user_id === user.id && g.environment_id === item.environment_id && g.actions.includes('review'))
   const personName = (id: string) => context.members.find(m => m.user_id === id)?.username ?? '已撤權成員'
   async function inspect() {
+    setConfirmed(false)
+    if (item.stage === 3) {
+      const versions = await api<DesignVersion[]>(base + '/jobs/' + item.job_id + '/design/revisions')
+      const version = await api<DesignVersion>(base + '/jobs/' + item.job_id + '/design/revisions/' + item.snapshot.design_revision_id)
+      if (version.design_digest !== item.snapshot.design_digest || version.preview_digest !== item.snapshot.preview_digest) throw new Error('設計證據不一致，請重新核對。')
+      setDesign(version); setSpec(version.design)
+      const previous = versions.find(r => r.number === version.number - 1)
+      setDiff(previous ? { before: previous.design, after: version.design } : { note: '此為第一個設計版本。' })
+      return
+    }
     const versions = await api<Revision[]>(base + '/jobs/' + item.job_id + '/revisions')
     const version = versions.find(r => r.id === item.revision_id)
     if (!version) throw new Error('找不到送審修訂，請更新清單。')
@@ -43,7 +55,9 @@ function ReviewCard({ item, base, context, user, job, onDone }: { item: Review; 
     {item.return_reason && <div className="notice"><strong>退回原因：{item.return_reason}</strong><ul>{item.return_items?.map((text, i) => <li key={i}>{text}</li>)}</ul></div>}
     <p className="fine mono">修訂 digest：{item.snapshot.revision_digest}</p>
     <button disabled={a.busy} onClick={() => void a.run(inspect)}>查看送審規格與差異</button>
-    {spec !== null && <details open><summary>送審規格</summary><pre>{JSON.stringify(spec, null, 2)}</pre><h3>與前版差異</h3><pre>{JSON.stringify(diff, null, 2)}</pre></details>}
+    {design && <DesignPreview version={design}/>}
+    {spec !== null && <details open={item.stage !== 3}><summary>送審規格</summary><pre>{JSON.stringify(spec, null, 2)}</pre><h3>與前版差異</h3><pre>{JSON.stringify(diff, null, 2)}</pre></details>}
+    {design && <p><a href={'/api' + base + '/jobs/' + item.job_id + '/design/revisions/' + design.id + '/download'}>下載固定設計規格</a></p>}
     <h3>固定證據</h3><ul>{item.snapshot.evidence.map(e => <li key={e.artifact_id}><a href={'/api' + base + '/artifacts/' + e.artifact_id + '/download'}>下載需求證據</a> <small className="mono">SHA256 {e.digest}</small></li>)}</ul>
     {mayReview && <><label className="checklist"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>我已核對送審規格、固定證據及 {item.mode} 環境</label>
       <div className="actions"><button className="primary" disabled={a.busy || !confirmed || spec === null} onClick={() => void a.run(async () => { await send(base + '/reviews/' + item.id + '/approve', 'POST', { fingerprint: item.fingerprint }, item.version); await onDone() })}>核准此修訂</button></div>

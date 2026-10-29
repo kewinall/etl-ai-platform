@@ -188,6 +188,58 @@ const crypto = require('node:crypto')
     await page.setViewportSize({ width: 390, height: 844 })
     await page.screenshot({ path: path.join(state, 'review-390.png'), fullPage: true })
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '390px horizontal overflow')
+    // Seed a fixed design through the actual protected API; editing UI is a later batch.
+    await page.evaluate(async () => {
+      const read = async url => { const r = await fetch('/api' + url); if (!r.ok) throw new Error('read fixture failed'); return r.json() }
+      const projects = await read('/projects'); const base = '/projects/' + projects[0].id
+      const job = (await read(base + '/jobs')).find(j => j.name === '合成地區計數')
+      const sources = await read(base + '/jobs/' + job.id + '/sources')
+      const [left, right] = sources
+      const design = { requirements: [{ id: 'R1', text: '核對兩個來源的客戶欄位', acceptance: '保留左右來源與欄位型別' }],
+        sources: sources.map((s, i) => ({ id: i ? 'right' : 'left', source_id: s.id, contract_revision_id: s.head_revision_id })),
+        rules: [{ id: 'joined', op: 'LEFT_JOIN', input: 'left', right: 'right', requirement_ids: ['R1'],
+          keys: [{ left: 'customer_id', right: 'customer_id' }], cardinality: 'ONE_TO_ONE', left_prefix: 'l_', right_prefix: 'r_' }],
+        output: 'joined', target: { connection_ref: 'trial', schema_name: 'synthetic', table_name: 'joined',
+          fields: [...left.contract.fields.map(f => ({ ...f, name: 'l_' + f.name })), ...right.contract.fields.map(f => ({ ...f, name: 'r_' + f.name, nullable: true }))] } }
+      const csrf = decodeURIComponent(document.cookie.split('; ').find(c => c.startsWith('etl_csrf='))?.split('=')[1] ?? '')
+      const response = await fetch('/api' + base + '/jobs/' + job.id + '/design/revisions', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'Idempotency-Key': 'browser-design', 'If-Match': '"0"' },
+        body: JSON.stringify({ requirement_revision_id: job.head_revision_id, design }) })
+      if (!response.ok) throw new Error('design fixture failed: ' + response.status)
+    })
+    await page.getByRole('button', { name: '作業與修訂', exact: true }).click()
+    await page.getByRole('button', { name: /合成地區計數/ }).click()
+    await page.getByRole('button', { name: '核對最新版本' }).click()
+    await page.getByLabel('設計審核人', { exact: true }).selectOption({ label: 'owner' })
+    await page.getByRole('button', { name: '送出設計審核', exact: true }).click()
+    await page.getByText('設計已送審，請到審核中心核對。', { exact: true }).waitFor()
+    await page.getByRole('button', { name: '審核中心', exact: true }).click()
+    await page.getByLabel('顯示狀態').selectOption('PENDING')
+    await page.getByRole('button', { name: '查看送審規格與差異' }).click()
+    await page.getByRole('region', { name: '設計預覽' }).getByText('joined · 左側關聯', { exact: true }).waitFor()
+    await page.getByText('退回修訂', { exact: true }).click()
+    await page.getByLabel('退回原因', { exact: true }).fill('請再次核對關聯欄位')
+    await page.getByLabel('待修項目（每行一項）').fill('核對客戶識別碼')
+    await page.getByLabel('接手人', { exact: true }).selectOption({ label: 'owner' })
+    await page.getByRole('button', { name: '確認退回', exact: true }).click()
+    await page.getByRole('button', { name: '作業與修訂', exact: true }).click()
+    await page.getByRole('button', { name: /合成地區計數/ }).click()
+    await page.getByLabel('設計審核人', { exact: true }).selectOption({ label: 'owner' })
+    await page.getByRole('button', { name: '送出設計審核', exact: true }).click()
+    await page.getByText('設計已送審，請到審核中心核對。', { exact: true }).waitFor()
+    await page.getByRole('button', { name: '審核中心', exact: true }).click()
+    await page.getByRole('button', { name: '查看送審規格與差異' }).click()
+    await page.getByRole('region', { name: '設計預覽' }).waitFor()
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.screenshot({ path: path.join(state, 'design-review-1280.png'), fullPage: true })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.screenshot({ path: path.join(state, 'design-review-390.png'), fullPage: true })
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'design review horizontal overflow')
+    await page.getByLabel('我已核對送審規格、固定證據及 TRIAL 環境').check()
+    await page.getByRole('button', { name: '核准此修訂' }).focus()
+    await page.keyboard.press('Enter')
+    await page.getByLabel('顯示狀態').selectOption('APPROVED')
+    await page.getByRole('heading', { name: '合成地區計數 · S3', exact: true }).waitFor()
     await page.getByRole('button', { name: '作業與修訂', exact: true }).click()
     await page.getByRole('button', { name: /合成地區計數/ }).click()
     await page.getByText('進階：需求規格 JSON', { exact: true }).click()
@@ -223,7 +275,7 @@ const crypto = require('node:crypto')
     await page.screenshot({ path: path.join(state, 'conflict-390.png'), fullPage: true })
     await other.close()
     assert.deepEqual(errors, [], 'browser runtime errors')
-    fs.writeFileSync(path.join(state, 'result.json'), JSON.stringify({ status: 'PASS', viewport: [1280, 390], actual_api: true, chunk_resume_wrong_file_rejected: true, reload_resume: true, invalid_file_rejected: true, cancelled_upload: true, xlsx_real_parser: true, csv_parser_140000_rows: true, active_source_selection: true, original_download_bytes: true, friendly_requirements: true, typed_source_contract: true, source_conflict_buffer: true, activation: true, project_roles_environment: true, revision_evidence_trial_approval: true, todo_due: true, expired_session_buffer: true, keyboard_login_review_draft: true, two_page_conflict_buffer: true, browser_errors: errors }, null, 2))
+    fs.writeFileSync(path.join(state, 'result.json'), JSON.stringify({ status: 'PASS', s3_design_review_return_approve: true, viewport: [1280, 390], actual_api: true, chunk_resume_wrong_file_rejected: true, reload_resume: true, invalid_file_rejected: true, cancelled_upload: true, xlsx_real_parser: true, csv_parser_140000_rows: true, active_source_selection: true, original_download_bytes: true, friendly_requirements: true, typed_source_contract: true, source_conflict_buffer: true, activation: true, project_roles_environment: true, revision_evidence_trial_approval: true, todo_due: true, expired_session_buffer: true, keyboard_login_review_draft: true, two_page_conflict_buffer: true, browser_errors: errors }, null, 2))
     console.log('Browser core acceptance PASS')
   } catch (error) {
     // Do not capture credential form values or activation links in screenshots.

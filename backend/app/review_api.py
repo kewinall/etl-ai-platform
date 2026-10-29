@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field, field_validator
 
-from app import reviews, service
+from app import design_reviews, reviews, service
 from app.access import Actor, authorize, current_actor
 from app.db import connect
 
@@ -27,6 +27,7 @@ class SubmitInput(BaseModel):
     evidence: list[EvidenceInput] = Field(max_length=20)
     reviewer_id: UUID
     due_at: datetime | None = None
+    design_revision_id: UUID | None = None
 
 
 class DecisionInput(BaseModel):
@@ -55,10 +56,10 @@ class ReturnInput(DecisionInput):
 
 @router.post('/jobs/{job_id}/reviews',status_code=201)
 def submit(project_id: UUID, job_id: UUID, data: SubmitInput, actor: Identity, key: Key=None):
-    return service.control_command(actor,key,{'operation':'submit_review','project_id':str(project_id),'job_id':str(job_id),**data.model_dump(mode='json')},
+    return service.control_command(actor,key,{'operation':'submit_review','project_id':str(project_id),'job_id':str(job_id),**data.model_dump(mode='json',exclude={'design_revision_id'} if data.design_revision_id is None else set())},
         lambda c: authorize(c,actor,project_id,write=True),
         lambda c: reviews.submit(c,actor,project_id,job_id,data.revision_id,data.environment_id,data.stage,
-                                 [e.model_dump() for e in data.evidence],data.reviewer_id,data.due_at))
+                                 [e.model_dump() for e in data.evidence],data.reviewer_id,data.due_at,data.design_revision_id))
 
 
 @router.get('/reviews')
@@ -73,15 +74,16 @@ def review_list(project_id: UUID, actor: Identity):
 
 
 @router.get('/jobs/{job_id}/stages')
-def stages(project_id: UUID, job_id: UUID, actor: Identity):
+def stages(project_id: UUID, job_id: UUID, actor: Identity, environment_id: UUID | None=None):
     with connect() as conn:
         authorize(conn,actor,project_id)
         current = service.job(conn,project_id,job_id)
         rows = conn.execute('SELECT * FROM review_items WHERE project_id=%s AND job_id=%s ORDER BY created_at DESC',
                             (project_id,job_id)).fetchall()
+        design_state=design_reviews.context(conn,project_id,job_id,environment_id)
         return {'revision_id':current['head_revision_id'],'stages':[
-            {'stage':f'S{stage}','name':name,'ready':stage<3,
-             'blocking_reason':'CAPABILITY_NOT_READY' if stage>=3 else None,
+            {'stage':f'S{stage}','name':name,'ready':stage<3 or (stage==3 and design_state['ready']),
+             'blocking_reason':'CAPABILITY_NOT_READY' if stage>=4 else design_state['blocking_reason'] if stage==3 else None,
              'reviews':[r for r in rows if r['stage']==stage and r['revision_id']==current['head_revision_id']]}
             for stage,(name,_) in reviews.STAGES.items()]}
 
@@ -105,3 +107,10 @@ def reassign(project_id: UUID, review_id: UUID, data: ReassignInput, actor: Iden
     return service.control_command(actor,key,{'operation':'reassign_review','project_id':str(project_id),'review_id':str(review_id),'etag':etag,**data.model_dump(mode='json')},
         lambda c: authorize(c,actor,project_id,roles={'project_admin'}),
         lambda c: reviews.reassign(c,actor,project_id,review_id,etag,data.reviewer_id,data.reason))
+
+
+@router.get('/jobs/{job_id}/design-review-context')
+def design_review_context(project_id: UUID,job_id: UUID,environment_id: UUID,actor: Identity):
+    with connect() as conn:
+        authorize(conn,actor,project_id)
+        return design_reviews.context(conn,project_id,job_id,environment_id)

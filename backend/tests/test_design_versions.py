@@ -156,7 +156,7 @@ def test_design_change_preserves_s2_invalidates_s3_onward(review_project):
         invalid=conn.execute('SELECT * FROM approval_invalidations').fetchall()
         assert len(invalid)==1 and invalid[0]['approval_id']==aid and invalid[0]['semantic_restart_stage']==3
         assert conn.execute('SELECT status FROM review_items WHERE id=%s',(review['id'],)).fetchone()['status']=='APPROVED'
-    assert c.post(base+f'/jobs/{job}/reviews',json={**p,'stage':3}).json()['error']['code']=='CAPABILITY_NOT_READY'
+    assert c.post(base+f'/jobs/{job}/reviews',json={**p,'stage':3}).json()['error']['code']=='DESIGN_EVIDENCE_SERVER_ONLY'
 
 
 def test_database_rejects_cross_job_binding_even_with_valid_source_ids(review_project):
