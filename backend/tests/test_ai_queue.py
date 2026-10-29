@@ -4,9 +4,10 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from app import ai_proposals, queue
+from app import ai_proposals, ai_worker, queue
 from app.access import Actor
 from app.ai_gateway import Proposal, ProposalInput
+from app.ai_transport import TransportUncertain
 from app.contracts import DomainError
 from app.db import connect
 from test_auth import admin, auth_env
@@ -146,3 +147,54 @@ def test_confirmed_failure_releases_slot_but_unknown_never_does(queue_project):
     assert queue.claim('AI',uuid4(),'AI_PROPOSAL') is None
     with connect() as conn:
         assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(newer['id'],)).fetchone()['status']=='UNKNOWN'
+
+
+def test_controller_heartbeats_and_persists_fake_provider_result(queue_project,monkeypatch):
+    row=enqueue(queue_project)
+    original=queue.worker_update
+    heartbeats=[]
+
+    def count(*args,**kwargs):
+        heartbeats.append(1)
+        return original(*args,**kwargs)
+
+    monkeypatch.setattr(queue,'worker_update',count)
+
+    class Provider:
+        def ready(self):
+            return True
+
+        def call(self,request,model,cancel_event):
+            import time
+            assert request.data_policy=='SYNTHETIC' and model=='fixed-test-model'
+            assert not cancel_event.is_set()
+            deadline=time.monotonic()+2
+            while not heartbeats and time.monotonic()<deadline:
+                time.sleep(0.01)
+            return candidate(),None
+
+    assert ai_worker.run_once(Provider(),heartbeat_seconds=0.02)
+    assert heartbeats
+    with connect() as conn:
+        assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()['status']=='SUCCEEDED'
+        assert conn.execute('SELECT usage FROM ai_proposal_results WHERE task_id=%s',(row['id'],)).fetchone()['usage'] is None
+
+
+def test_controller_keeps_unknown_transport_slot(queue_project):
+    row=enqueue(queue_project)
+
+    class Provider:
+        def ready(self):
+            return True
+
+        def call(self,request,model,cancel_event):
+            raise TransportUncertain('fake disconnect')
+
+    assert ai_worker.run_once(Provider(),heartbeat_seconds=0.02)
+    with connect() as conn:
+        assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()['status']=='RUNNING'
+        assert not conn.execute('SELECT 1 FROM ai_proposal_results WHERE task_id=%s',(row['id'],)).fetchone()
+        conn.execute("UPDATE queue_tasks SET heartbeat_at=now()-interval '61 seconds' WHERE id=%s",(row['id'],))
+    assert queue.claim('AI',uuid4(),'AI_PROPOSAL') is None
+    with connect() as conn:
+        assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()['status']=='UNKNOWN'
