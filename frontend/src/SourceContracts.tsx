@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError, type Member } from './api'
-import { SourceUploads } from './SourceUploads'
+import { SourceIntakes } from './SourceIntakes'
+import { SourceUploads, type Upload } from './SourceUploads'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
 type Kind = 'STRING' | 'INT64' | 'DECIMAL' | 'BOOLEAN' | 'DATE' | 'DATETIME'
@@ -21,6 +22,7 @@ export function SourceContracts({ base, jobId, editable, canUpload, canReadData,
   const [form, setForm] = useState<Contract>(blank)
   const [editing, setEditing] = useState<{ id: string; version: number } | null>(null)
   const [open, setOpen] = useState(false)
+  const [focusUpload, setFocusUpload] = useState<Upload | null>(null)
   const a = useAction(); const send = useCommand()
   const latestEditing = sources.find(s => s.id === editing?.id)
   async function refresh() { setSources(await api<Source[]>(base + '/jobs/' + jobId + '/sources')) }
@@ -45,6 +47,8 @@ export function SourceContracts({ base, jobId, editable, canUpload, canReadData,
   }
   return <section aria-label="來源資料規格"><div className="page-head"><div><h3>來源資料規格</h3><p className="muted fine">設定來源名稱、欄位與型別，作為檔案驗證依據。變更會產生新版本並要求重新審核。</p></div><button disabled={a.busy} onClick={() => void a.run(refresh)}>更新來源清單</button></div>
     <ErrorBox error={a.error}/>{a.message && <p className="notice" role="status">{a.message}</p>}
+    <SourceIntakes base={base} jobId={jobId} canUpload={canUpload} canReadData={canReadData} members={members} active={active}
+      onAdopt={async upload => { await refresh(); setFocusUpload(upload) }}/>
     {!sources.length && <Empty>尚未建立來源資料規格。</Empty>}
     {sources.map(s => <details key={s.id}><summary>{s.contract.name} · v{s.version} · {s.contract.format} · {s.contract.required ? '必填來源' : '選填來源'}</summary>
       <p>{s.contract.description || s.contract.data_nature} · 資料負責人：{members.find(m => m.user_id === s.contract.owner_user_id)?.username ?? members.find(m => m.user_id === s.created_by)?.username ?? '來源建立者'}</p><ul>{s.contract.fields.map(c => <li key={c.name}>{c.name} — {kinds.find(k => k[0] === c.type)?.[1]}{c.type === 'DECIMAL' ? ` (${c.precision}, ${c.scale})` : ''} · {c.nullable ? '允許空值' : '不可空值'} · {c.classification ?? 'INTERNAL'}</li>)}</ul>
@@ -79,6 +83,6 @@ export function SourceContracts({ base, jobId, editable, canUpload, canReadData,
       </fieldset>)}
       <div className="actions"><button type="button" onClick={() => setForm({ ...form, fields: [...form.fields, { name: '', type: 'STRING', nullable: true, classification: 'INTERNAL' }] })}>新增欄位</button><button className="primary">保存來源資料規格</button><button type="button" onClick={() => setOpen(false)}>關閉表單</button></div>
     </fieldset></form>}
-    <SourceUploads base={base} jobId={jobId} sources={sources} editable={editable} canUpload={canUpload} canReadData={canReadData} active={active}/>
+    <SourceUploads base={base} jobId={jobId} sources={sources} editable={editable} canUpload={canUpload} canReadData={canReadData} active={active} focus={focusUpload}/>
   </section>
 }

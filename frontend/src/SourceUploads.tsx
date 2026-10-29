@@ -4,7 +4,7 @@ import { hashFile } from './fileHash'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
 type Source = { id: string; head_revision_id: string; contract: { name: string; format: 'CSV' | 'XLSX'; fields: { name: string; type: string }[] } }
-type Upload = { id: string; source_id: string; contract_revision_id: string; filename: string; status: string;
+export type Upload = { id: string; source_id: string; contract_revision_id: string; filename: string; status: string;
   business_date: string; batch_code: string; received_bytes: number; expected_bytes: number; expected_digest: string; original_id: string | null }
 type Validation = { status: string; sample_view: 'masked' | 'original'; can_reveal: boolean; attempt: { error_code: string | null } | null;
   receipt: { result: { code?: string; details?: Record<string, unknown>; result?: { row_count: number; preview: Record<string, unknown>[]; preview_truncated: boolean;
@@ -18,10 +18,11 @@ const labels: Record<string, string> = { UPLOADING: '上傳中／可續傳', QUE
 const readyLabels: Record<string, string> = { BLOCKED_NO_SOURCE: '尚無來源規格', BLOCKED_MISSING_SOURCE: '必填來源尚未選齊', BLOCKED_SOURCE_VALIDATION: '選用來源需重新驗證', BLOCKED_OWNER_CONFIRMATION: '來源需由資料負責人重新確認', READY_FOR_MANUAL_START: '來源已到齊，等待手動啟動' }
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 
-export function SourceUploads({ base, jobId, sources, canUpload, canReadData, editable, active }: {
-  base: string; jobId: string; sources: Source[]; canUpload: boolean; canReadData: boolean; editable: boolean; active: boolean
+export function SourceUploads({ base, jobId, sources, canUpload, canReadData, editable, active, focus }: {
+  base: string; jobId: string; sources: Source[]; canUpload: boolean; canReadData: boolean; editable: boolean; active: boolean; focus?: Upload | null
 }) {
   const [sourceId, setSourceId] = useState('')
+  const focusedUploadId = useRef<string | null>(null)
   const [date, setDate] = useState(today)
   const [batch, setBatch] = useState('B01')
   const [file, setFile] = useState<File | null>(null)
@@ -47,6 +48,12 @@ export function SourceUploads({ base, jobId, sources, canUpload, canReadData, ed
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; stop.current = true; hashing.current?.abort() } }, [])
   useEffect(() => { if (!active) { stop.current = true; hashing.current?.abort() } if (!active || !canReadData) { setReveal(false); setValidation(null); setConfirmation(null) } }, [active, canReadData])
   useEffect(() => { if (!sourceId && sources.length) setSourceId(sources[0].id) }, [sources, sourceId])
+  useEffect(() => {
+    if (!focus || focusedUploadId.current === focus.id || !sources.some(source => source.id === focus.source_id)) return
+    focusedUploadId.current = focus.id
+    setSourceId(focus.source_id); setDate(focus.business_date); setBatch(focus.batch_code)
+    setCurrent(focus); setValidation(null); setConfirmation(null); setAcknowledged(false); setReveal(false)
+  }, [focus?.id, sources])
   async function refresh() {
     if (!scopeValid) return
     const captured = context
