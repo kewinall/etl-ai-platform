@@ -214,6 +214,17 @@
           "default": null,
           "title": "Byte Length"
         },
+        "classification": {
+          "default": "INTERNAL",
+          "enum": [
+            "PUBLIC",
+            "INTERNAL",
+            "CONFIDENTIAL",
+            "RESTRICTED"
+          ],
+          "title": "Classification",
+          "type": "string"
+        },
         "format": {
           "anyOf": [
             {

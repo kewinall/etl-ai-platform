@@ -38,10 +38,10 @@ if mode=='seed':
         a=client(); password=secrets.token_urlsafe(20)
         assert activate(a,bootstrap_token(),'restore-owner',password).status_code==200
         assert sign_in(a,'restore-owner',password).status_code==200
-        c,_,uid=create_user(a,roles=['project_admin','editor','reviewer','data_reader'])
+        c,_,uid=create_user(a,roles=['project_admin','editor','reviewer','data_reader','source_owner'])
         project=a.post('/api/projects',json={'name':'Parser recovery','owner_id':uid}).json()['id']
         base=f'/api/projects/{project}'
-        assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer','data_reader']}).status_code==200
+        assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer','data_reader','source_owner']}).status_code==200
         job=c.post(base+'/jobs',json={'name':'Restore dataset'}).json()['id']
         revision=c.post(base+f'/jobs/{job}/revisions',json={'spec':{'requirements':'保留 id 與 amount','sources':[{'name':'synthetic','fields':['id','amount']}],'target':'synthetic.copied'}},headers={'If-Match':'"0"'})
         assert revision.status_code==201
@@ -74,7 +74,7 @@ with connect() as conn:
     job=conn.execute("SELECT id,project_id FROM jobs WHERE name='Restore dataset'").fetchone()
     ready=active_sources.readiness(conn,job['project_id'],job['id'],'2026-10-29','B01')
     assert ready['status']=='READY_FOR_MANUAL_START' and ready['automatic_start'] is False
-    for table,count in [('source_validations',2),('parser_attempts',2),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
+    for table,count in [('source_validations',2),('source_confirmations',2),('parser_attempts',2),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
         from psycopg import sql
         assert conn.execute(sql.SQL('SELECT count(*) n FROM {}').format(sql.Identifier(table))).fetchone()['n']==count
     assert not conn.execute("SELECT 1 FROM parser_attempts WHERE status!='COMPLETED'").fetchone()

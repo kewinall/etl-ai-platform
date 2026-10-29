@@ -27,12 +27,58 @@ def ready_upload(c,base,s,tmp_path,raw=RAW):
     assert c.post(route+'/finalize',json={}).status_code==200
     assert run_once(uuid4(),tmp_path/'scratch')
     assert c.get(route).json()['status']=='VALID'
+    confirmation=c.get(route+'/source-confirmation')
+    assert confirmation.status_code==200,confirmation.text
+    assert confirmation.json()['can_confirm']
+    result=c.post(route+'/source-confirmation',json={'fingerprint':confirmation.json()['fingerprint'],'acknowledged':True})
+    assert result.status_code==201,result.text
     return u
 
 
 def choose(c,base,s,u,version=0,**headers):
     return c.post(base+f'/sources/{s["source_id"]}/active-upload',json={**BATCH,'upload_id':u['id']},
                   headers={'If-Match':f'"{version}"',**headers})
+
+
+def test_source_owner_must_confirm_bound_snapshot(review_project,tmp_path):
+    a,c,uid,base,job,_=review_project
+    provider,_,provider_id=create_user(a,'source-owner',roles=['source_owner'])
+    assert c.put(base+f'/members/{provider_id}',json={'roles':['source_owner']}).status_code==200
+    source_response=c.post(base+f'/jobs/{job}/sources',json={**CONTRACT,'owner_user_id':provider_id,
+        'fields':[{**field,'classification':'CONFIDENTIAL'} for field in CONTRACT['fields']]})
+    assert source_response.status_code==201,source_response.text
+    s=source_response.json()
+    u=start(c,base,s)
+    route=base+'/uploads/'+u['id']
+    assert put(c,route+'/chunks/0',content=RAW).status_code==200
+    assert c.post(route+'/finalize',json={}).status_code==200
+    assert run_once(uuid4(),tmp_path/'scratch')
+    assert choose(c,base,s,u).json()['error']['code']=='SOURCE_OWNER_CONFIRMATION_REQUIRED'
+    state=provider.get(route+'/source-confirmation')
+    assert state.status_code==200 and state.json()['can_confirm']
+    assert state.json()['snapshot']['data_owner_id']==provider_id
+    assert state.json()['snapshot']['ai_sample_sharing']=='NONE'
+    payload={'fingerprint':state.json()['fingerprint'],'acknowledged':True}
+    assert c.post(route+'/source-confirmation',json=payload).status_code==403
+    assert provider.post(route+'/source-confirmation',json={**payload,'acknowledged':False}).status_code==422
+    assert provider.post(route+'/source-confirmation',json={**payload,'fingerprint':'0'*64}).status_code==409
+    key={'Idempotency-Key':'source-owner-once'}
+    saved=provider.post(route+'/source-confirmation',json=payload,headers=key)
+    assert saved.status_code==201,saved.text
+    assert provider.post(route+'/source-confirmation',json=payload,headers=key).json()==saved.json()
+    assert provider.post(route+'/source-confirmation',json={**payload,'fingerprint':'1'*64},headers=key).status_code==409
+    assert choose(c,base,s,u).status_code==201
+    assert c.get(base+f'/jobs/{job}/source-readiness',params=BATCH).json()['status']=='READY_FOR_MANUAL_START'
+    with pytest.raises(psycopg.errors.CheckViolation),connect() as conn:
+        conn.execute('DELETE FROM source_confirmations')
+    assert c.put(base+f'/members/{provider_id}',json={'roles':[]}).status_code==200
+    assert provider.post(route+'/source-confirmation',json=payload,headers=key).status_code==403
+    assert provider.get(route+'/source-confirmation').status_code==403
+    changed=c.post(base+f'/sources/{s["source_id"]}/revisions',json={**CONTRACT,'owner_user_id':uid},
+                   headers={'If-Match':'"1"'})
+    assert changed.status_code==201,changed.text
+    assert choose(c,base,s,u,1).json()['error']['code']=='SOURCE_CONTRACT_CHANGED'
+    assert c.get(base+f'/jobs/{job}/source-readiness',params=BATCH).json()['status']=='BLOCKED_SOURCE_VALIDATION'
 
 
 def test_readiness_explicit_selection_idempotency_and_history(review_project,tmp_path):

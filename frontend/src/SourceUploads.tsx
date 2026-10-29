@@ -10,9 +10,12 @@ type Validation = { status: string; sample_view: 'masked' | 'original'; can_reve
   receipt: { result: { code?: string; details?: Record<string, unknown>; result?: { row_count: number; preview: Record<string, unknown>[]; preview_truncated: boolean;
     type_suggestions?: { sampled_rows: number; truncated_fields: boolean; fields: { name: string; type: string; observed_null: boolean;
       sampled_non_null: number; sampled_null: number; precision?: number; scale?: number; timezone_required?: boolean }[] } } } } | null }
+type Confirmation = { ready: boolean; blocking_reason: string | null; fingerprint: string | null; owner_username: string;
+  can_confirm: boolean; snapshot: { contract_digest: string; source_digest: string; sample_policy: string; ai_sample_sharing: string } | null;
+  confirmation: { id: string; fingerprint: string } | null }
 type Readiness = { status: string; dataset_digest: string | null; missing_sources: string[]; invalid_sources: string[] }
 const labels: Record<string, string> = { UPLOADING: '上傳中／可續傳', QUEUED: '等待解析', PARSING: '解析中', VALID: '驗證通過', INVALID: '資料驗證未通過', UNKNOWN: '失聯待核對', ABANDONED: '已核對結案', EXPIRED: '上傳逾時', CANCELLED: '已取消' }
-const readyLabels: Record<string, string> = { BLOCKED_NO_SOURCE: '尚無來源規格', BLOCKED_MISSING_SOURCE: '必填來源尚未選齊', BLOCKED_SOURCE_VALIDATION: '選用來源需重新驗證', READY_FOR_MANUAL_START: '來源已到齊，等待手動啟動' }
+const readyLabels: Record<string, string> = { BLOCKED_NO_SOURCE: '尚無來源規格', BLOCKED_MISSING_SOURCE: '必填來源尚未選齊', BLOCKED_SOURCE_VALIDATION: '選用來源需重新驗證', BLOCKED_OWNER_CONFIRMATION: '來源需由資料負責人重新確認', READY_FOR_MANUAL_START: '來源已到齊，等待手動啟動' }
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 
 export function SourceUploads({ base, jobId, sources, canUpload, canReadData, editable, active }: {
@@ -27,6 +30,8 @@ export function SourceUploads({ base, jobId, sources, canUpload, canReadData, ed
   const [current, setCurrent] = useState<Upload | null>(null)
   const [history, setHistory] = useState<Upload[]>([])
   const [validation, setValidation] = useState<Validation | null>(null)
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
+  const [acknowledged, setAcknowledged] = useState(false)
   const [reveal, setReveal] = useState(false)
   const [selection, setSelection] = useState<{ upload_id: string; version: number } | null>(null)
   const [readiness, setReadiness] = useState<Readiness | null>(null)
@@ -40,7 +45,7 @@ export function SourceUploads({ base, jobId, sources, canUpload, canReadData, ed
   const scopeValid = Boolean(source && /^\d{4}-\d{2}-\d{2}$/.test(date) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(batch))
   const pending = current?.status === 'UPLOADING'
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; stop.current = true; hashing.current?.abort() } }, [])
-  useEffect(() => { if (!active) { stop.current = true; hashing.current?.abort() } if (!active || !canReadData) { setReveal(false); setValidation(null) } }, [active, canReadData])
+  useEffect(() => { if (!active) { stop.current = true; hashing.current?.abort() } if (!active || !canReadData) { setReveal(false); setValidation(null); setConfirmation(null) } }, [active, canReadData])
   useEffect(() => { if (!sourceId && sources.length) setSourceId(sources[0].id) }, [sources, sourceId])
   async function refresh() {
     if (!scopeValid) return
@@ -62,17 +67,20 @@ export function SourceUploads({ base, jobId, sources, canUpload, canReadData, ed
       try {
         const value = await api<Validation>(base + '/uploads/' + id + '/validation' + (reveal && canReadData ? '?reveal=true' : ''))
         if (cancelled) return
+        const owner = value.status === 'VALID' ? await api<Confirmation>(base + '/uploads/' + id + '/source-confirmation') : null
+        if (cancelled) return
         setValidation(value)
+        setConfirmation(owner)
         if (!['UPLOADING', 'QUEUED', 'PARSING'].includes(value.status)) setProgress('')
         setCurrent(old => old?.id === id ? { ...old, status: value.status } : old)
         setHistory(old => old.map(u => u.id === id ? { ...u, status: value.status } : u))
-      } catch (error) { if (!cancelled) { setValidation(null); setReveal(false); a.setError(error) } }
+      } catch (error) { if (!cancelled) { setValidation(null); setConfirmation(null); setReveal(false); a.setError(error) } }
     }
     void poll()
     const timer = ['QUEUED', 'PARSING'].includes(current.status) ? setInterval(() => void poll(), 2000) : undefined
     return () => { cancelled = true; clearInterval(timer) }
   }, [base, current?.id, current?.status, active, reveal, canReadData])
-  function newUpload() { setCurrent(null); setValidation(null); setReveal(false); setFile(null); setInputKey(n => n + 1); setConfirmed(false); setProgress('') }
+  function newUpload() { setCurrent(null); setValidation(null); setConfirmation(null); setAcknowledged(false); setReveal(false); setFile(null); setInputKey(n => n + 1); setConfirmed(false); setProgress('') }
   async function transmit() {
     if (!file || !source || !confirmed) throw new Error('請選擇檔案並確認來源與批次。')
     const limit = source.contract.format === 'CSV' ? 500000000 : 100000000
@@ -105,7 +113,7 @@ export function SourceUploads({ base, jobId, sources, canUpload, canReadData, ed
     if (mounted.current) { setCurrent(sealed); setProgress('原檔已完整保存，等待解析。'); await refresh(); a.setMessage('上傳完成；解析通過後仍需明確選用此版本。') }
   }
   async function inspect(row: Upload) {
-    setDate(row.business_date); setBatch(row.batch_code); setCurrent(row); setValidation(null); setReveal(false)
+    setDate(row.business_date); setBatch(row.batch_code); setCurrent(row); setValidation(null); setConfirmation(null); setAcknowledged(false); setReveal(false)
     setFile(null); setInputKey(n => n + 1); setConfirmed(false); setProgress('')
   }
   const preview = validation?.receipt?.result.result
@@ -136,8 +144,19 @@ export function SourceUploads({ base, jobId, sources, canUpload, canReadData, ed
       {suggestions && <details><summary>欄位型別建議（取樣 {suggestions.sampled_rows} 列）</summary><p className="muted fine">這些建議尚未套用，不會改變來源規格。取樣未見空值不代表欄位不允許空值。請核對完整資料與欄位用途，再到上方「修改來源規格」人工保存；變更後原上傳需依新規格重新驗證。</p>
         {suggestions.truncated_fields && <p className="notice">欄位過多，僅顯示前 1,024 欄的建議。</p>}
         <div className="table-wrap" tabIndex={0}><table aria-label="欄位型別建議"><thead><tr><th>欄位</th><th>目前型別</th><th>建議型別</th><th>取樣</th></tr></thead><tbody>{suggestions.fields.map(field => <tr key={field.name}><td>{field.name}</td><td>{source?.contract.fields.find(c => c.name === field.name)?.type ?? '—'}</td><td>{field.sampled_non_null ? `${field.type}${field.type === 'DECIMAL' ? ` (${field.precision}, ${field.scale})` : ''}${field.timezone_required ? '（請確認時區）' : ''}` : '樣本不足'}{field.observed_null ? ' · 含空值' : ''}</td><td>{field.sampled_non_null} 有值／{field.sampled_null} 空值</td></tr>)}</tbody></table></div></details>}
+      {confirmation && <div className="notice"><p>資料負責人：{confirmation.owner_username} · {confirmation.confirmation ? '此契約與原檔已確認' : confirmation.ready ? '尚待確認' : '目前版本不可確認'}</p>
+        {confirmation.snapshot && <p className="fine mono">契約指紋：{confirmation.snapshot.contract_digest}<br/>原檔指紋：{confirmation.snapshot.source_digest}</p>}
+        <p className="fine">預覽預設遮蔽；目前未授權傳送樣本給 AI。</p>
+        {confirmation.can_confirm && !confirmation.confirmation && <><label><input type="checkbox" checked={acknowledged} onChange={e => setAcknowledged(e.target.checked)}/>我已核對來源規格、欄位分類、原檔指紋與樣本使用範圍</label>
+          <button disabled={a.busy || !acknowledged || !confirmation.fingerprint} onClick={() => void a.run(async () => {
+            await send(base + '/uploads/' + current.id + '/source-confirmation', 'POST', { fingerprint: confirmation.fingerprint, acknowledged: true })
+            setConfirmation(await api<Confirmation>(base + '/uploads/' + current.id + '/source-confirmation'))
+            await refresh(); a.setMessage('資料負責人確認已固定保存。')
+          })}>資料負責人確認來源</button></>}
+        {!confirmation.can_confirm && !confirmation.confirmation && <p className="fine">請由指定資料負責人使用資料提供者資格完成確認。</p>}
+      </div>}
       <div className="actions">{canReadData && current.original_id && <a href={'/api' + base + '/uploads/' + current.id + '/download'}>下載保存的原檔</a>}
-        {editable && current.status === 'VALID' && <button className="primary" disabled={a.busy || !readiness || selection?.upload_id === current.id} onClick={() => void a.run(async () => {
+        {editable && current.status === 'VALID' && <button className="primary" disabled={a.busy || !readiness || !confirmation?.confirmation || selection?.upload_id === current.id} onClick={() => void a.run(async () => {
           try { await send(base + '/sources/' + sourceId + '/active-upload', 'POST', { business_date: date, batch_code: batch, upload_id: current.id }, selection?.version ?? 0); a.setMessage('已選用此版本，沒有自動派工。') }
           finally { await refresh() }
         })}>{selection?.upload_id === current.id ? '目前選用版本' : '選用此版本供此批次使用'}</button>}

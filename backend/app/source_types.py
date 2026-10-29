@@ -20,6 +20,7 @@ def reject(code, message, field, row=None):
 class SourceField:
     name: str
     type: str
+    classification: str = 'INTERNAL'
     nullable: bool = True
     length: int | None = None
     byte_length: int | None = None
@@ -33,6 +34,8 @@ class SourceField:
             reject('FIELD_NAME_INVALID','欄位名稱不可空白或包含 NUL。','name')
         if self.type not in {'STRING','INT64','DECIMAL','BOOLEAN','DATE','DATETIME'}:
             reject('FIELD_TYPE_INVALID','不支援的欄位型別。',self.name)
+        if self.classification not in {'PUBLIC','INTERNAL','CONFIDENTIAL','RESTRICTED'}:
+            reject('CLASSIFICATION_INVALID','來源欄位資料分類不正確。',self.name)
         if type(self.nullable) is not bool:
             reject('NULLABLE_INVALID','nullable 必須為布林值。',self.name)
         for value in (self.length,self.byte_length):

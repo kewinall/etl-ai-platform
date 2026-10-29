@@ -1,20 +1,21 @@
 import { useEffect, useState } from 'react'
-import { api, ApiError } from './api'
+import { api, ApiError, type Member } from './api'
 import { SourceUploads } from './SourceUploads'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
 type Kind = 'STRING' | 'INT64' | 'DECIMAL' | 'BOOLEAN' | 'DATE' | 'DATETIME'
 type Column = { name: string; type: Kind; nullable: boolean; length?: number | null; byte_length?: number | null;
-  precision?: number | null; scale?: number | null; timezone?: string | null; format?: string | null }
+  precision?: number | null; scale?: number | null; timezone?: string | null; format?: string | null;
+  classification?: 'PUBLIC' | 'INTERNAL' | 'CONFIDENTIAL' | 'RESTRICTED' }
 type Contract = { name: string; description: string; data_nature: string; required: boolean; format: 'CSV' | 'XLSX';
-  fields: Column[]; sheet_name: string | null; header_row: number; last_row: number | null }
-type Source = { id: string; head_revision_id: string; version: number; contract: Contract; digest: string }
+  fields: Column[]; sheet_name: string | null; header_row: number; last_row: number | null; owner_user_id?: string | null }
+type Source = { id: string; head_revision_id: string; version: number; contract: Contract; digest: string; created_by: string }
 const blank = (): Contract => ({ name: '', description: '', data_nature: '合成資料', required: true, format: 'CSV',
-  fields: [{ name: '', type: 'STRING', nullable: true }], sheet_name: null, header_row: 1, last_row: null })
+  fields: [{ name: '', type: 'STRING', nullable: true, classification: 'INTERNAL' }], sheet_name: null, header_row: 1, last_row: null, owner_user_id: null })
 const kinds: [Kind, string][] = [['STRING', '文字'], ['INT64', '整數'], ['DECIMAL', '精確小數'], ['BOOLEAN', '是／否'], ['DATE', '日期'], ['DATETIME', '日期時間']]
 
-export function SourceContracts({ base, jobId, editable, canUpload, canReadData, active, onUse }: {
-  base: string; jobId: string; editable: boolean; canUpload: boolean; canReadData: boolean; active: boolean; onUse: (sources: { name: string; fields: string[] }[]) => void
+export function SourceContracts({ base, jobId, editable, canUpload, canReadData, members, active, onUse }: {
+  base: string; jobId: string; editable: boolean; canUpload: boolean; canReadData: boolean; members: Member[]; active: boolean; onUse: (sources: { name: string; fields: string[] }[]) => void
 }) {
   const [sources, setSources] = useState<Source[]>([])
   const [form, setForm] = useState<Contract>(blank)
@@ -27,7 +28,7 @@ export function SourceContracts({ base, jobId, editable, canUpload, canReadData,
   function column(index: number, patch: Partial<Column>) { setForm(f => ({ ...f, fields: f.fields.map((c, i) => i === index ? { ...c, ...patch } : c) })) }
   function changeKind(index: number, kind: Kind) {
     const old = form.fields[index]
-    setForm(f => ({ ...f, fields: f.fields.map((c, i) => i === index ? { name: old.name, nullable: old.nullable, type: kind,
+    setForm(f => ({ ...f, fields: f.fields.map((c, i) => i === index ? { name: old.name, nullable: old.nullable, classification: old.classification ?? 'INTERNAL', type: kind,
       ...(kind === 'DECIMAL' ? { precision: 18, scale: 2 } : {}), ...(kind === 'DATETIME' ? { format: 'ISO8601', timezone: 'Asia/Taipei' } : {}) } : c) }))
   }
   async function save() {
@@ -46,7 +47,7 @@ export function SourceContracts({ base, jobId, editable, canUpload, canReadData,
     <ErrorBox error={a.error}/>{a.message && <p className="notice" role="status">{a.message}</p>}
     {!sources.length && <Empty>尚未建立來源資料規格。</Empty>}
     {sources.map(s => <details key={s.id}><summary>{s.contract.name} · v{s.version} · {s.contract.format} · {s.contract.required ? '必填來源' : '選填來源'}</summary>
-      <p>{s.contract.description || s.contract.data_nature}</p><ul>{s.contract.fields.map(c => <li key={c.name}>{c.name} — {kinds.find(k => k[0] === c.type)?.[1]}{c.type === 'DECIMAL' ? ` (${c.precision}, ${c.scale})` : ''} · {c.nullable ? '允許空值' : '不可空值'}</li>)}</ul>
+      <p>{s.contract.description || s.contract.data_nature} · 資料負責人：{members.find(m => m.user_id === s.contract.owner_user_id)?.username ?? members.find(m => m.user_id === s.created_by)?.username ?? '來源建立者'}</p><ul>{s.contract.fields.map(c => <li key={c.name}>{c.name} — {kinds.find(k => k[0] === c.type)?.[1]}{c.type === 'DECIMAL' ? ` (${c.precision}, ${c.scale})` : ''} · {c.nullable ? '允許空值' : '不可空值'} · {c.classification ?? 'INTERNAL'}</li>)}</ul>
       <p className="fine mono">固定指紋：{s.digest}</p>
       {editable && <button disabled={a.busy || open} onClick={() => { setForm(structuredClone(s.contract)); setEditing({ id: s.id, version: s.version }); setOpen(true) }}>修改 {s.contract.name} 規格</button>}
     </details>)}
@@ -58,6 +59,7 @@ export function SourceContracts({ base, jobId, editable, canUpload, canReadData,
         <button type="button" onClick={() => setEditing({ ...editing, version: latestEditing.version })}>我已核對，採用最新來源基準</button></div>}
       <Field label="來源資料名稱"><input required maxLength={200} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })}/></Field>
       <Field label="資料性質與用途"><input required maxLength={200} value={form.data_nature} onChange={e => setForm({ ...form, data_nature: e.target.value })}/></Field>
+      <Field label="資料負責人"><select value={form.owner_user_id ?? ''} onChange={e => setForm({ ...form, owner_user_id: e.target.value || null })}><option value="">來源建立者（須具資料提供者角色）</option>{members.filter(m => m.roles.includes('source_owner') && m.eligible_roles.includes('source_owner')).map(m => <option key={m.user_id} value={m.user_id}>{m.username}</option>)}</select></Field>
       <Field label="來源補充說明"><textarea maxLength={4000} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })}/></Field>
       <div className="checklist"><label><input type="checkbox" checked={form.required} onChange={e => setForm({ ...form, required: e.target.checked })}/>此來源必須到齊</label></div>
       <Field label="來源檔案格式"><select value={form.format} onChange={e => setForm({ ...form, format: e.target.value as 'CSV' | 'XLSX', sheet_name: e.target.value === 'XLSX' ? '' : null, header_row: 1, last_row: null })}><option value="CSV">CSV（UTF-8）</option><option value="XLSX">Excel（XLSX）</option></select></Field>
@@ -68,13 +70,14 @@ export function SourceContracts({ base, jobId, editable, canUpload, canReadData,
       {form.fields.map((c, i) => <fieldset className="source-card" key={i}><legend>欄位 {i + 1}</legend><div className="grid">
         <Field label={`欄位 ${i + 1} 名稱`}><input required maxLength={200} value={c.name} onChange={e => column(i, { name: e.target.value })}/></Field>
         <Field label={`欄位 ${i + 1} 型別`}><select value={c.type} onChange={e => changeKind(i, e.target.value as Kind)}>{kinds.map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select></Field>
+        <Field label={`欄位 ${i + 1} 資料分類`}><select value={c.classification ?? 'INTERNAL'} onChange={e => column(i, { classification: e.target.value as Column['classification'] })}><option value="PUBLIC">公開</option><option value="INTERNAL">內部</option><option value="CONFIDENTIAL">機密</option><option value="RESTRICTED">高度限制</option></select></Field>
         {c.type === 'STRING' && <Field label={`欄位 ${i + 1} 最多字元（選填）`}><input type="number" min={1} max={1048576} value={c.length ?? ''} onChange={e => column(i, { length: e.target.value === '' ? null : Number(e.target.value) })}/></Field>}
         {c.type === 'DECIMAL' && <><Field label={`欄位 ${i + 1} 總位數`}><input type="number" required min={1} max={38} value={c.precision ?? ''} onChange={e => column(i, { precision: Number(e.target.value) })}/></Field><Field label={`欄位 ${i + 1} 小數位數`}><input type="number" required min={0} max={c.precision ?? 38} value={c.scale ?? ''} onChange={e => column(i, { scale: Number(e.target.value) })}/></Field></>}
         {c.type === 'DATETIME' && <Field label={`欄位 ${i + 1} 時區`}><input required value={c.timezone ?? ''} onChange={e => column(i, { timezone: e.target.value })}/></Field>}
       </div><div className="checklist"><label><input type="checkbox" checked={c.nullable} onChange={e => column(i, { nullable: e.target.checked })}/>欄位 {i + 1} 允許空值</label></div>
         <button type="button" disabled={form.fields.length === 1} onClick={() => setForm({ ...form, fields: form.fields.filter((_, n) => n !== i) })}>移除欄位 {i + 1}</button>
       </fieldset>)}
-      <div className="actions"><button type="button" onClick={() => setForm({ ...form, fields: [...form.fields, { name: '', type: 'STRING', nullable: true }] })}>新增欄位</button><button className="primary">保存來源資料規格</button><button type="button" onClick={() => setOpen(false)}>關閉表單</button></div>
+      <div className="actions"><button type="button" onClick={() => setForm({ ...form, fields: [...form.fields, { name: '', type: 'STRING', nullable: true, classification: 'INTERNAL' }] })}>新增欄位</button><button className="primary">保存來源資料規格</button><button type="button" onClick={() => setOpen(false)}>關閉表單</button></div>
     </fieldset></form>}
     <SourceUploads base={base} jobId={jobId} sources={sources} editable={editable} canUpload={canUpload} canReadData={canReadData} active={active}/>
   </section>

@@ -1,6 +1,6 @@
 """Versioned, project-bound source contracts. Caller holds project authorization."""
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -18,6 +18,7 @@ class StrictInput(BaseModel):
 class FieldInput(StrictInput):
     name: str = Field(min_length=1,max_length=200)
     type: Literal['STRING','INT64','DECIMAL','BOOLEAN','DATE','DATETIME']
+    classification: Literal['PUBLIC','INTERNAL','CONFIDENTIAL','RESTRICTED'] = 'INTERNAL'
     nullable: bool = True
     length: int | None = Field(default=None,ge=1,le=1048576)
     byte_length: int | None = Field(default=None,ge=1,le=1048576)
@@ -46,6 +47,7 @@ class ContractInput(StrictInput):
     name: str = Field(min_length=1,max_length=200)
     description: str = Field(default='',max_length=4000)
     data_nature: str = Field(min_length=1,max_length=200)
+    owner_user_id: str | None = Field(default=None,max_length=36)
     required: bool = True
     format: Literal['CSV','XLSX']
     fields: list[FieldInput] = Field(min_length=1,max_length=16384)
@@ -59,6 +61,12 @@ class ContractInput(StrictInput):
             raise ValueError('source name and data nature are required')
         if '\x00' in self.description or (self.sheet_name is not None and '\x00' in self.sheet_name):
             raise ValueError('NUL is not supported in metadata')
+        if self.owner_user_id is not None:
+            try:
+                if str(UUID(self.owner_user_id))!=self.owner_user_id:
+                    raise ValueError('noncanonical owner id')
+            except (ValueError,TypeError):
+                raise ValueError('owner_user_id must be a canonical UUID') from None
         names=[f.name for f in self.fields]
         if len(set(names))!=len(names):
             raise ValueError('duplicate fields')
@@ -90,6 +98,12 @@ def save(conn,actor,project_id,source_id,etag,contract):
             {'source_id':str(source_id),'source_contract':contract},'conflict')
         return {'error':{'code':'SOURCE_VERSION_CONFLICT','message':'來源契約已有新版本，草稿已保存。',
                         'details':{'source_id':str(source_id),'current_version':source['version'],'draft_id':str(draft['id'])}}},409
+    owner=contract.get('owner_user_id')
+    if owner and not conn.execute('''SELECT 1 FROM users u JOIN memberships m ON m.user_id=u.id
+        WHERE u.id=%s AND m.project_id=%s AND u.active
+        AND 'source_owner'=ANY(u.eligible_roles) AND 'source_owner'=ANY(m.roles)
+        FOR SHARE OF u,m''',(owner,project_id)).fetchone():
+        raise DomainError(422,'SOURCE_OWNER_INVALID','資料負責人須是此專案有效的資料提供者。')
     row=conn.execute('''INSERT INTO source_revisions(id,project_id,job_id,source_id,number,contract,digest,created_by)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
         (uuid4(),project_id,source['job_id'],source_id,source['version']+1,Jsonb(contract),digest(contract),actor.id)).fetchone()

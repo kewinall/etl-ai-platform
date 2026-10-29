@@ -18,10 +18,10 @@ SPEC = {'requirements':'合成客戶依地區計數','sources':[{'name':'custome
 @pytest.fixture
 def review_project(admin):
     a,_,_ = admin
-    c,_,uid = create_user(a,roles=['project_admin','editor','reviewer','data_reader'])
+    c,_,uid = create_user(a,roles=['project_admin','editor','reviewer','data_reader','source_owner'])
     p = a.post('/api/projects',json={'name':'Review','owner_id':uid}).json()['id']
     base = f'/api/projects/{p}'
-    assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer','data_reader']}).status_code == 200
+    assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer','data_reader','source_owner']}).status_code == 200
     env = c.post(base+'/environments',json={'name':'Trial','mode':'TRIAL'}).json()['id']
     assert c.put(base+f'/environments/{env}/grants/{uid}',json={'actions':['review']}).status_code == 200
     job = c.post(base+'/jobs',json={'name':'Requirement'}).json()['id']
