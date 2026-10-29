@@ -1,13 +1,16 @@
 """Nonempty recovery fixture; prints only deterministic manifests and digests."""
+import hashlib
 import json
 import os
 import secrets
 import sys
 import tempfile
 from pathlib import Path
+from uuid import UUID
 
 import psycopg
-from app import active_sources, ops_contract
+from app import active_sources, ops_contract, source_intakes
+from app.access import Actor
 from app.db import connect
 from app.identity import bootstrap_token
 from app.migrate import migrate
@@ -69,13 +72,23 @@ if mode=='seed':
         assert approve(c,base,submit(c,base,job,review)).status_code==200
         assert approve(c,base,submit(c,base,job,{**review,'stage':3,'evidence':[],
             'design_revision_id':design.json()['id']})).status_code==200
+        intake_raw=b'file_first_id,amount\n003,30.75\n'
+        intake_data=source_intakes.IntakeInput(filename='file-first.csv',format='CSV',
+            size_bytes=len(intake_raw),digest=hashlib.sha256(intake_raw).hexdigest()).model_dump()
+        actor=Actor(UUID(uid)); project_id=UUID(project); job_id=UUID(job)
+        with connect() as conn:
+            intake,_=source_intakes.begin(conn,actor,project_id,job_id,intake_data)
+        with connect() as conn:
+            source_intakes.append(conn,actor,project_id,intake['id'],0,intake_raw)
+            source_intakes.finalize(conn,actor,project_id,intake['id'])
         c.close(); a.close()
 with connect() as conn:
     job=conn.execute("SELECT id,project_id FROM jobs WHERE name='Restore dataset'").fetchone()
     ready=active_sources.readiness(conn,job['project_id'],job['id'],'2026-10-29','B01')
     assert ready['status']=='READY_FOR_MANUAL_START' and ready['automatic_start'] is False
-    for table,count in [('source_validations',2),('source_confirmations',2),('parser_attempts',2),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
+    for table,count in [('source_validations',2),('source_confirmations',2),('source_intakes',1),('intake_chunks',1),('parser_attempts',2),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
         from psycopg import sql
         assert conn.execute(sql.SQL('SELECT count(*) n FROM {}').format(sql.Identifier(table))).fetchone()['n']==count
     assert not conn.execute("SELECT 1 FROM parser_attempts WHERE status!='COMPLETED'").fetchone()
+    assert len(source_intakes.storage_manifest(conn))==2
 print(json.dumps({'manifest':ops_contract.manifest(),'dataset_digest':ready['dataset_digest'],'status':ready['status']},sort_keys=True))

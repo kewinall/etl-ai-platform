@@ -97,7 +97,9 @@ def begin(conn,actor,project_id,source_id,data):
         raise DomainError(409,'FILENAME_CONFIRMATION_REQUIRED','檔名與指定來源／日期／批次不同，請確認選擇。',suggested_filename=expected)
     conn.execute('SELECT pg_advisory_xact_lock(59008001)')
     conn.execute("UPDATE source_uploads SET status='EXPIRED' WHERE status='UPLOADING' AND (created_at<=clock_timestamp()-interval '30 minutes' OR last_activity_at<=clock_timestamp()-interval '120 seconds')")
-    if conn.execute("SELECT 1 FROM source_uploads WHERE status='UPLOADING'").fetchone():
+    conn.execute("UPDATE source_intakes SET status='EXPIRED' WHERE status='UPLOADING' AND (created_at<=clock_timestamp()-interval '30 minutes' OR last_activity_at<=clock_timestamp()-interval '120 seconds')")
+    if (conn.execute("SELECT 1 FROM source_uploads WHERE status='UPLOADING'").fetchone() or
+        conn.execute("SELECT 1 FROM source_intakes WHERE status='UPLOADING'").fetchone()):
         raise DomainError(429,'UPLOAD_BUSY','目前已有檔案上傳中，請稍後重試。')
     row=conn.execute('''INSERT INTO source_uploads(id,project_id,job_id,source_id,contract_revision_id,
         business_date,batch_code,filename,filename_confirmed,expected_bytes,expected_digest,created_by)

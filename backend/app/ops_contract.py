@@ -61,8 +61,11 @@ def manifest():
             blobs.append({'project_id':str(row['project_id']),'id':str(row['id']),'sha256':row['digest'],'bytes':row['size_bytes']})
         from app.uploads import storage_manifest
         source_blobs=storage_manifest(conn)
+        from app.source_intakes import storage_manifest as intake_storage_manifest
+        intake_blobs=intake_storage_manifest(conn)
         return {'schema':{r['name']:r['digest'] for r in conn.execute('SELECT name,digest FROM schema_migrations')},
-                'tables':tables,'sequences':sequences,'artifacts':blobs,'source_blobs':source_blobs}
+                'tables':tables,'sequences':sequences,'artifacts':blobs,'source_blobs':source_blobs,
+                'intake_blobs':intake_blobs}
 
 
 def pause():
