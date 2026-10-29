@@ -18,6 +18,8 @@ cffi==2.1.1
     # via argon2-cffi-bindings
 click==8.5.0
     # via uvicorn
+defusedxml==0.7.1
+    # via -r requirements.in
 fastapi==0.162.0
     # via -r requirements.in
 h11==0.16.0
