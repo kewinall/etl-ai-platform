@@ -10,7 +10,7 @@ from app.contracts import DomainError
 from app.db import connect
 from app.parse_worker import run_once
 from app.parser_reconcile import reconcile
-from test_auth import admin, auth_env
+from test_auth import admin, auth_env, create_user
 from test_reviews import review_project
 from test_uploads import source
 
@@ -186,3 +186,54 @@ def test_intake_heartbeat_expiry_retains_global_slot(review_project):
         row=conn.execute('SELECT status,error_code FROM parser_attempts WHERE id=%s',(attempt['id'],)).fetchone()
         assert row=={'status':'UNKNOWN','error_code':'HEARTBEAT_EXPIRED'}
         assert source_intakes.get(conn,project,intake['id'])['status']=='PARSING'
+
+
+def test_file_first_intake_api_resumes_discovers_and_protects_original(review_project,tmp_path):
+    a,c,uid,base,job,_=review_project
+    begin_url=base+f'/jobs/{job}/intakes'
+    payload={'filename':'customers.csv','format':'CSV','size_bytes':len(RAW),
+             'digest':hashlib.sha256(RAW).hexdigest()}
+    started=c.post(begin_url,json=payload,headers={'Idempotency-Key':'intake-api-start'})
+    assert started.status_code==201,started.text
+    intake=started.json(); route=base+'/intakes/'+intake['id']
+    assert c.post(begin_url,json=payload,headers={'Idempotency-Key':'intake-api-start'}).json()==intake
+    assert c.post(begin_url,json={**payload,'digest':'0'*64},
+                  headers={'Idempotency-Key':'intake-api-start'}).json()['error']['code']=='IDEMPOTENCY_MISMATCH'
+    assert c.get(begin_url).json()[0]['id']==intake['id']
+    assert c.get(route+'/discovery').json()['receipt'] is None
+    assert c.get(route+'/download').status_code==409
+    def chunk(offset,raw,**extra):
+        return c.put(route+f'/chunks/{offset}',content=raw,
+                     headers={'Content-Type':'application/octet-stream',**extra})
+    assert chunk(0,RAW[:7],Origin='http://untrusted.invalid').status_code==403
+    assert chunk(0,RAW[:7],**{'X-CSRF-Token':'wrong'}).status_code==403
+    assert c.put(route+'/chunks/0',json={}).status_code==415
+    first=chunk(0,RAW[:7],**{'Idempotency-Key':'intake-api-part1'})
+    assert first.status_code==200,first.text
+    assert chunk(0,RAW[:7],**{'Idempotency-Key':'intake-api-part1'}).json()==first.json()
+    assert chunk(0,b'changed',**{'Idempotency-Key':'intake-api-part1'}).status_code==409
+    assert c.get(route).json()['received_bytes']==7
+    assert chunk(7,RAW[7:]).status_code==200
+    sealed=c.post(route+'/finalize',json={},headers={'Idempotency-Key':'intake-api-seal'})
+    assert sealed.status_code==200 and sealed.json()['status']=='QUEUED'
+    assert c.post(route+'/finalize',json={},headers={'Idempotency-Key':'intake-api-seal'}).json()==sealed.json()
+    assert c.get(route+'/download').content==RAW
+    assert run_once(uuid4(),tmp_path/'scratch')
+    discovery=c.get(route+'/discovery').json()
+    assert discovery['status']=='VALID' and discovery['receipt']['valid']
+    assert discovery['receipt']['result']['result']['columns']==['id','amount']
+    assert 'preview' not in discovery['receipt']['result']['result']
+    assert discovery['contract_effect']=='NONE_UNTIL_HUMAN_SAVE'
+    assert c.get(base+f'/jobs/{job}/sources').json()==[]
+    reader,_,reader_id=create_user(a,'intake-structure-reader',roles=['editor'])
+    assert c.put(base+f'/members/{reader_id}',json={'roles':['editor']}).status_code==200
+    assert reader.get(route+'/discovery').status_code==200
+    assert reader.get(route+'/download').status_code==403
+    other=a.post('/api/projects',json={'name':'Intake other','owner_id':uid}).json()['id']
+    wrong=f'/api/projects/{other}/intakes/{intake["id"]}'
+    assert c.get(wrong).status_code==404
+    assert c.get(wrong+'/download').status_code==403
+    assert c.put(base+f'/members/{uid}',json={'roles':[]}).status_code==200
+    assert c.get(route+'/discovery').status_code==403
+    assert c.get(route+'/download').status_code==403
+    assert c.post(route+'/finalize',json={},headers={'Idempotency-Key':'intake-api-seal'}).status_code==403
