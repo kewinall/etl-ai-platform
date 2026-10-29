@@ -44,5 +44,6 @@ image-build:
     - docker build --pull=false -t "etl-ai-db:$CI_COMMIT_SHA" database
     - docker build --pull=false -t "etl-ai-api:$CI_COMMIT_SHA" backend
     - docker build --pull=false -t "etl-ai-web:$CI_COMMIT_SHA" frontend
+    - sh scripts/test_parser_runtime.sh "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA"
     - sh scripts/check_images.sh "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA"
     - docker image inspect "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA" --format '{{index .RepoTags 0}} {{.Id}}'
