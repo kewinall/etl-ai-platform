@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 from app.contracts import DomainError
+from app.source_preview import Preview
 from app.source_types import parse_cell, reject
 from app.source_xml import fragments, invalid
 
@@ -159,7 +160,7 @@ def string_text(element):
 
 def shared_index(archive,part,db):
     db.execute('PRAGMA page_size=4096')
-    db.execute('PRAGMA max_page_count=2097152')  # 8 GiB scratch ceiling.
+    db.execute('PRAGMA max_page_count=2080768')  # Reserve 64 MiB for configuration/results within 8 GiB.
     db.execute('PRAGMA cache_size=-4096')
     db.execute('PRAGMA journal_mode=OFF')
     db.execute('CREATE TABLE strings(id INTEGER PRIMARY KEY,value TEXT NOT NULL)')
@@ -257,7 +258,7 @@ def inspect_xlsx(stream,fields,*,sheet_name=None,header_row=1,last_row=None,prev
 def inspect_sheet(archive,sheet,db,fields,header_row,last_row,preview_limit):
     from app.source_types import SourceField
     names=[f.name for f in fields]
-    previous=0; range_previous=header_row; count=0; header_seen=False; preview=[]; numeric_cells=0
+    previous=0; range_previous=header_row; count=0; header_seen=False; preview=Preview(); numeric_cells=0
     first_merge=None
     def add(values,row):
         nonlocal count
@@ -332,5 +333,5 @@ def inspect_sheet(archive,sheet,db,fields,header_row,last_row,preview_limit):
         blanks(range_previous+1,last_row)
     if first_merge is not None and first_merge<=(last_row if last_row is not None else previous):
         reject('XLSX_MERGED_DATA','來源資料矩形內不允許合併儲存格。',None,first_merge)
-    return {'row_count':count,'preview':preview,'numeric_cells':numeric_cells,
+    return {'row_count':count,'preview':preview,'preview_truncated':len(preview)<count,'numeric_cells':numeric_cells,
             'range_end':last_row if last_row is not None else previous}

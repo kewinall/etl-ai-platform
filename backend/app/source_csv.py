@@ -3,6 +3,7 @@ import codecs
 import hashlib
 
 from app.contracts import DomainError
+from app.source_preview import Preview
 from app.source_types import parse_cell, reject
 
 MAX_BYTES=500_000_000
@@ -103,7 +104,7 @@ def inspect_csv(stream, fields, preview_limit=20):
     if header!=names:
         reject('CSV_HEADER_MISMATCH','CSV 欄名、欄數及順序必須與來源契約一致。',None,1)
     count=0
-    preview=[]
+    preview=Preview()
     for row in rows:
         count+=1
         if len(row)!=len(fields):
@@ -111,4 +112,5 @@ def inspect_csv(stream, fields, preview_limit=20):
         typed=[parse_cell(value,field,count+1) for value,field in zip(row,fields,strict=True)]
         if len(preview)<preview_limit:
             preview.append(dict(zip(names,typed,strict=True)))
-    return {'format':'CSV','digest':hasher.hexdigest(),**stats,'row_count':count,'preview':preview}
+    return {'format':'CSV','digest':hasher.hexdigest(),**stats,'row_count':count,'preview':preview,
+            'preview_truncated':len(preview)<count}
