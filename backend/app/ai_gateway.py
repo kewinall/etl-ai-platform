@@ -20,6 +20,7 @@ MAX_INPUT_BYTES = 128_000
 MAX_RESULT_BYTES = 1_000_000
 MAX_EVENT_BYTES = 8_000_000
 MAX_SECONDS = 600
+MODEL_PROXY_URL = 'http://ai-proxy:3128'
 
 
 class StrictModel(BaseModel):
@@ -67,6 +68,16 @@ class GatewayError(RuntimeError):
         super().__init__(code)
 
 
+def proxy_environment():
+    """Never inherit host proxies or accept an arbitrary model destination."""
+    value=os.environ.get('ETL_AI_MODEL_PROXY')
+    if value is None:
+        return {}
+    if value!=MODEL_PROXY_URL:
+        raise GatewayError('MODEL_PROXY_POLICY')
+    return {'HTTP_PROXY':value,'HTTPS_PROXY':value,'ALL_PROXY':value}
+
+
 def build_prompt(request: ProposalInput) -> bytes:
     if not isinstance(request, ProposalInput):
         raise GatewayError('MODEL_INPUT_INVALID')
@@ -100,6 +111,7 @@ def run_codex(request: ProposalInput, *, model: str, codex_home: Path, work_root
     if home.stat().st_mode & 0o077 or root.stat().st_mode & 0o077:
         raise GatewayError('AI_PRIVATE_DIRECTORY_REQUIRED')
     prompt = build_prompt(request)
+    proxy = proxy_environment()
     directory = Path(tempfile.mkdtemp(prefix='proposal-', dir=root))
     os.chmod(directory, 0o700)
     schema = directory / 'response.schema.json'
@@ -111,7 +123,7 @@ def run_codex(request: ProposalInput, *, model: str, codex_home: Path, work_root
             '--sandbox', 'read-only', '--skip-git-repo-check', '--model', model,
             '--output-schema', str(schema), '--output-last-message', str(result), '-']
     env = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(directory), 'CODEX_HOME': str(home),
-           'LANG': 'C.UTF-8'}
+           'LANG': 'C.UTF-8',**proxy}
     process = None
     reaped = False
     try:

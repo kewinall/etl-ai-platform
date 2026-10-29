@@ -50,6 +50,9 @@ def test_codex_argv_private_environment_schema_and_usage(tmp_path,monkeypatch):
     home,work=directories(tmp_path)
     monkeypatch.setenv('OPENAI_API_KEY','must-not-inherit')
     monkeypatch.setenv('ETL_AI_DATABASE_PASSWORD','must-not-inherit')
+    monkeypatch.setenv('HTTP_PROXY','http://untrusted.invalid:3128')
+    monkeypatch.setenv('HTTPS_PROXY','http://untrusted.invalid:3128')
+    monkeypatch.setenv('ETL_AI_MODEL_PROXY','http://ai-proxy:3128')
     script=fake_cli(tmp_path,'''import json,os,sys
 args=sys.argv[1:]
 assert args[:2]==['exec','--json']
@@ -57,7 +60,8 @@ assert '--ephemeral' in args and '--ignore-user-config' in args and '--ignore-ru
 assert args[args.index('--sandbox')+1]=='read-only'
 assert args[args.index('--model')+1]=='fixed-test-model'
 assert args[-1]=='-'
-assert set(os.environ)=={'PATH','HOME','CODEX_HOME','LANG'}
+assert set(os.environ)=={'PATH','HOME','CODEX_HOME','LANG','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'}
+assert os.environ['HTTP_PROXY']==os.environ['HTTPS_PROXY']==os.environ['ALL_PROXY']=='http://ai-proxy:3128'
 assert 'OPENAI_API_KEY' not in os.environ and 'ETL_AI_DATABASE_PASSWORD' not in os.environ
 assert os.getcwd()==os.environ['HOME'] and os.environ['CODEX_HOME'].endswith('dedicated-codex-home')
 assert json.load(open(args[args.index('--output-schema')+1]))['additionalProperties'] is False
@@ -72,6 +76,14 @@ print(json.dumps({'type':'turn.completed','usage':{'input_tokens':12,'output_tok
                              work_root=work,executable=script)
     assert proposal.questions==['是否排除空字串？']
     assert usage=={'input_tokens':12,'output_tokens':6}
+    assert list(work.iterdir())==[]
+
+
+def test_unapproved_model_proxy_is_rejected_before_invocation(tmp_path,monkeypatch):
+    home,work=directories(tmp_path)
+    monkeypatch.setenv('ETL_AI_MODEL_PROXY','http://untrusted.invalid:3128')
+    with pytest.raises(GatewayError,match='MODEL_PROXY_POLICY'):
+        run_codex(request(),model='fixed-test-model',codex_home=home,work_root=work)
     assert list(work.iterdir())==[]
 
 

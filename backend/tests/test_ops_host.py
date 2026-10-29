@@ -35,6 +35,12 @@ def test_model_services_join_maintenance_barrier_without_changing_old_releases()
         ['db','api','outbox','parser','ai-model','ai-controller','web'])}}}
     assert ops.platform_services(record)==['db','api','outbox','parser','ai-model','ai-controller','web']
     assert ops.writer_services(record)==['api','outbox','parser','ai-model','ai-controller']
+    proxied={'release':{'config':{'services':dict.fromkeys(
+        ['db','api','outbox','parser','ai-proxy','ai-model','ai-controller','web'])}}}
+    assert ops.platform_services(proxied)==['db','api','outbox','parser','ai-proxy',
+                                            'ai-model','ai-controller','web']
+    assert ops.writer_services(proxied)==['api','outbox','parser','ai-proxy',
+                                          'ai-model','ai-controller']
 
 
 def test_new_parser_volume_is_separate_and_old_recovery_keeps_data(tmp_path,monkeypatch):
@@ -85,6 +91,11 @@ def test_release_requires_success_full_sha_and_fixed_images(monkeypatch):
     with pytest.raises(RuntimeError,match='incomplete'):
         ops.validate_release(with_model)
     ops.validate_release({**with_model,'images':{**release['images'],'model':'sha256:'+'c'*64}})
+    with_proxy={**with_model,'config':{'services':{'ai-model':{},'ai-controller':{},'ai-proxy':{}}}}
+    with pytest.raises(RuntimeError,match='incomplete'):
+        ops.validate_release({**with_proxy,'images':{**release['images'],'model':'sha256:'+'c'*64}})
+    ops.validate_release({**with_proxy,'images':{**release['images'],
+                                               'model':'sha256:'+'c'*64,'proxy':'sha256:'+'d'*64}})
 
 
 def test_private_state_atomic_and_no_secret_in_json(tmp_path):

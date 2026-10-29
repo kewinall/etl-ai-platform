@@ -59,7 +59,9 @@ def validate_release(release):
     if not re.fullmatch('[0-9a-f]{40}',release['commit']) or release['project_id']!=2 or release['ci_status']!='success':
         raise RuntimeError('invalid release identity or CI gate')
     services = release.get('config',{}).get('services',{})
-    expected_images = {'api','web','db'} | ({'model'} if 'ai-model' in services else set())
+    expected_images = ({'api','web','db'}
+                       | ({'model'} if 'ai-model' in services else set())
+                       | ({'proxy'} if 'ai-proxy' in services else set()))
     if set(release['images'])!=expected_images:
         raise RuntimeError('release images incomplete')
     for value in release['images'].values():
@@ -79,9 +81,14 @@ def register_release(commit,pipeline):
     config = json.loads(run(['docker','compose','--project-directory',str(ROOT),'-p',PROJECT,'-f','-','config','--format','json'],input=source.encode()))
     if set(config['services']) not in ({'db','api','outbox','web'},
                                      {'db','api','outbox','parser','web'},
-                                     {'db','api','outbox','parser','ai-controller','ai-model','web'}):
+                                     {'db','api','outbox','parser','ai-controller','ai-model','web'},
+                                     {'db','api','outbox','parser','ai-controller','ai-model','ai-proxy','web'}):
         raise RuntimeError('unexpected platform services')
-    image_names = ('api','web','db','model') if 'ai-model' in config['services'] else ('api','web','db')
+    image_names = ['api','web','db']
+    if 'ai-model' in config['services']:
+        image_names.append('model')
+    if 'ai-proxy' in config['services']:
+        image_names.append('proxy')
     images = {s:image_id(f'etl-ai-{s}:{commit}') for s in image_names}
     protocol = run(['docker','run','--rm','--network','none',images['api'],'python','-c',
                     'from app.ops_contract import OPERATIONS_VERSION; print(OPERATIONS_VERSION)'])
@@ -91,7 +98,8 @@ def register_release(commit,pipeline):
     schema = {Path(p).name:hashlib.sha256(subprocess.check_output(['git','show',commit+':'+p],cwd=ROOT)).hexdigest() for p in files if p.endswith('.sql')}
     for service,value in config['services'].items():
         value.pop('build',None)
-        image_key = 'api' if service in {'outbox','parser','ai-controller'} else 'model' if service=='ai-model' else service
+        image_key = ('api' if service in {'outbox','parser','ai-controller'}
+                     else 'model' if service=='ai-model' else 'proxy' if service=='ai-proxy' else service)
         value['image'] = images[image_key]
         value['pull_policy'] = 'never'
         if service in {'api','outbox','parser','ai-controller'}:
@@ -210,6 +218,7 @@ def wait_db(record):
 def platform_services(record):
     services=record['release'].get('config',{}).get('services')
     return ['db','api','outbox',*(['parser'] if services and 'parser' in services else []),
+            *(['ai-proxy'] if services and 'ai-proxy' in services else []),
             *(['ai-model','ai-controller'] if services and 'ai-model' in services else []),'web']
 
 
@@ -224,7 +233,8 @@ def inspect_services(record):
         if not cid:
             raise RuntimeError(f'{service} is not running')
         row = json.loads(run(['docker','inspect',cid]))[0]
-        image_key = 'api' if service in {'outbox','parser','ai-controller'} else 'model' if service=='ai-model' else service
+        image_key = ('api' if service in {'outbox','parser','ai-controller'}
+                     else 'model' if service=='ai-model' else 'proxy' if service=='ai-proxy' else service)
         expected = record['release']['images'][image_key]
         if row['Image']!=expected or not row['State']['Running']:
             raise RuntimeError('running container does not match fixed release')
@@ -290,7 +300,8 @@ def deploy(release_path):
     validate_release(release)
     previous = current() if (STATE/'current.json').exists() else None
     resource_gate((1 if previous else 4)+(2 if 'parser' in release['config']['services'] else 0)
-                  +(3 if 'ai-model' in release['config']['services'] else 0))
+                  +(3 if 'ai-model' in release['config']['services'] else 0)
+                  +(0.5 if 'ai-proxy' in release['config']['services'] else 0))
     secret_dir = previous['secret_dir'] if previous else secret_copies(release)
     if previous:
         from trial_recovery import backup_verify

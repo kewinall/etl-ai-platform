@@ -104,7 +104,7 @@ services:
     secrets: [db_password]
     volumes:
       - model_socket:/run/etl-ai-model:ro
-    networks: [internal, model_link]
+    networks: [internal]
     restart: unless-stopped
     mem_limit: 512m
     cap_drop: [ALL]
@@ -117,11 +117,13 @@ services:
       context: ./backend
       dockerfile: Dockerfile.model
     image: etl-ai-model:${ETL_AI_IMAGE_TAG:-local}
+    depends_on: [ai-proxy]
     environment:
       CODEX_HOME: /var/lib/etl-ai-model/codex-home
       ETL_AI_MODEL_WORK: /var/lib/etl-ai-model/work
       ETL_AI_MODEL_SOCKET: /run/etl-ai-model/model.sock
       ETL_AI_MODEL: gpt-6.1-sol
+      ETL_AI_MODEL_PROXY: http://ai-proxy:3128
       ETL_AI_WAIT_FOR_LOGIN: "1"
     volumes:
       - model_auth:/var/lib/etl-ai-model/codex-home
@@ -137,6 +139,21 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=32m
       - /var/lib/etl-ai-model/work:rw,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001
+
+  ai-proxy:
+    build: ./proxy
+    image: etl-ai-proxy:${ETL_AI_IMAGE_TAG:-local}
+    networks:
+      model_link: {}
+      model_egress:
+        gw_priority: 1
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 32
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=16m,uid=10001,gid=10001"]
 
   web:
     build:
@@ -174,3 +191,4 @@ networks:
   edge:
   model_link:
     internal: true
+  model_egress:

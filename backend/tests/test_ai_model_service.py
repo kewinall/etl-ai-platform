@@ -85,6 +85,22 @@ def test_api_key_login_is_rejected_without_invocation(tmp_path):
     assert list(work.iterdir())==[]
 
 
+def test_login_status_receives_only_the_fixed_proxy(tmp_path,monkeypatch):
+    home,work=directories(tmp_path)
+    monkeypatch.setenv('ETL_AI_MODEL_PROXY','http://ai-proxy:3128')
+    monkeypatch.setenv('HTTPS_PROXY','http://untrusted.invalid:3128')
+    executable=tmp_path/'proxy-status'
+    executable.write_text('''#!/usr/bin/env python3
+import os,sys
+assert sys.argv[1:]==['login','status']
+assert set(os.environ)=={'PATH','HOME','CODEX_HOME','LANG','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'}
+assert os.environ['HTTP_PROXY']==os.environ['HTTPS_PROXY']==os.environ['ALL_PROXY']=='http://ai-proxy:3128'
+print('Logged in using ChatGPT')
+''',encoding='utf-8')
+    executable.chmod(0o700)
+    assert chatgpt_login(str(executable),home,work)
+
+
 def test_model_mismatch_never_runs_cli(tmp_path):
     home,work=directories(tmp_path)
     executable=fake_codex(tmp_path)
