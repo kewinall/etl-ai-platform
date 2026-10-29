@@ -148,3 +148,29 @@ def test_join_cannot_hide_self_join_through_derived_alias():
 def test_source_bindings_require_actual_uuid_syntax(key):
     spec,_=scenario(); spec['sources'][0][key]='-'*36
     with pytest.raises(ValidationError): Design.model_validate(spec)
+
+
+def test_long_acyclic_design_uses_iterative_ancestry():
+    spec,contracts=scenario()
+    spec['rules']=[]; parent='customers'
+    for number in range(1100):
+        node=f'step{number}'
+        spec['rules'].append({'id':node,'op':'SELECT','input':parent,'requirement_ids':['R1'],
+                              'columns':[{'source':'region','target':'region'}]})
+        parent=node
+    spec['output']=parent; spec['target']['fields']=[field('region')]
+    assert len(preview(Design.model_validate(spec),contracts)['nodes'])==1101
+
+
+def test_expanded_static_preview_has_explicit_budget():
+    spec,contracts=scenario(); fields=[field(f'column{i}') for i in range(40)]
+    next(iter(contracts.values()))['contract']['fields']=fields
+    spec['rules']=[]; parent='customers'
+    for number in range(350):
+        node=f'step{number}'
+        spec['rules'].append({'id':node,'op':'SELECT','input':parent,'requirement_ids':['R1'],
+                              'columns':[{'source':f['name'],'target':f['name']} for f in fields]})
+        parent=node
+    spec['output']=parent; spec['target']['fields']=fields
+    with pytest.raises(DomainError) as error: preview(Design.model_validate(spec),contracts)
+    assert error.value.code=='DESIGN_PREVIEW_SIZE_LIMIT' and error.value.status==413

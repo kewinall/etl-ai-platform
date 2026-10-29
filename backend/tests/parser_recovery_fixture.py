@@ -14,6 +14,8 @@ from app.migrate import migrate
 from psycopg.conninfo import make_conninfo
 from test_active_sources import choose, ready_upload
 from test_auth import ORIGIN, activate, client, create_user, sign_in
+from test_design_versions import payload as design_payload
+from test_design_versions import save as save_design
 from test_reviews import SPEC
 from test_uploads import source
 
@@ -38,18 +40,20 @@ if mode=='seed':
         base=f'/api/projects/{project}'
         assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor']}).status_code==200
         job=c.post(base+'/jobs',json={'name':'Restore dataset'}).json()['id']
-        assert c.post(base+f'/jobs/{job}/revisions',json={'spec':SPEC},headers={'If-Match':'"0"'}).status_code==201
+        revision=c.post(base+f'/jobs/{job}/revisions',json={'spec':SPEC},headers={'If-Match':'"0"'})
+        assert revision.status_code==201
         s=source(c,base,job)
         for version,raw in enumerate([b'id,amount\n001,10.25\n',b'id,amount\n002,20.50\n']):
             upload=ready_upload(c,base,s,root,raw)
             selected=choose(c,base,s,upload,version)
             assert selected.status_code==(201 if version==0 else 200),selected.text
+        assert save_design(c,base,job,design_payload(c,base,job,revision.json()['id'],source_value=s)).status_code==201
         c.close(); a.close()
 with connect() as conn:
     job=conn.execute("SELECT id,project_id FROM jobs WHERE name='Restore dataset'").fetchone()
     ready=active_sources.readiness(conn,job['project_id'],job['id'],'2026-10-29','B01')
     assert ready['status']=='READY_FOR_MANUAL_START' and ready['automatic_start'] is False
-    for table,count in [('source_validations',2),('parser_attempts',2),('active_sources',1),('source_selection_history',2),('queue_tasks',0)]:
+    for table,count in [('source_validations',2),('parser_attempts',2),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1)]:
         from psycopg import sql
         assert conn.execute(sql.SQL('SELECT count(*) n FROM {}').format(sql.Identifier(table))).fetchone()['n']==count
     assert not conn.execute("SELECT 1 FROM parser_attempts WHERE status!='COMPLETED'").fetchone()

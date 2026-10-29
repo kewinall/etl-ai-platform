@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from app.contracts import DomainError, digest
+from app.contracts import DomainError, canonical, digest
 from app.source_contracts import ContractInput, FieldInput, StrictInput
 from app.source_types import SourceField, parse_cell
 
@@ -171,7 +171,16 @@ def preview(design: Design, contracts: dict[str,dict]):
     No rows are parsed here. Runtime cardinality/ties/null/overflow checks remain
     mandatory even after static validation. Every declared node must reach output.
     """
-    fields={}; parents={}; origins={}; nodes=[]; coverage={r.id:[] for r in design.requirements}
+    class Nodes(list):
+        size=0
+
+        def append(self,node):
+            self.size+=len(canonical(node))
+            if self.size>2*1024*1024:
+                raise DomainError(413,'DESIGN_PREVIEW_SIZE_LIMIT','靜態設計預覽上限為 2 MiB。')
+            super().append(node)
+
+    fields={}; parents={}; origins={}; nodes=Nodes(); coverage={r.id:[] for r in design.requirements}
     for binding in design.sources:
         bound=contracts.get(binding.source_id)
         if not bound or bound['revision_id']!=binding.contract_revision_id:
@@ -273,14 +282,13 @@ def preview(design: Design, contracts: dict[str,dict]):
                       'fields':[f.model_dump() for f in fields[rule.id]],'rule':rule.model_dump()})
     if design.output not in fields:
         fail('DESIGN_OUTPUT_MISSING',design.output)
-    visited=set()
-    def visit(node):
+    visited=set(); pending=[design.output]
+    while pending:
+        node=pending.pop()
         if node in visited:
-            return
+            continue
         visited.add(node)
-        for parent in parents[node]:
-            visit(parent)
-    visit(design.output)
+        pending.extend(parents[node])
     if visited!=set(fields):
         fail('DESIGN_UNUSED_NODE',design.output)
     if any(not rules for rules in coverage.values()):

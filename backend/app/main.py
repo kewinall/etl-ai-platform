@@ -16,6 +16,7 @@ from app.active_source_api import router as active_source_router
 from app.auth_api import router as auth_router
 from app.contracts import DomainError, domain_error
 from app.db import connect
+from app.design_api import router as design_router
 from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, RevisionView
 from app.parser_api import router as parser_router
 from app.queue_api import router as queue_router
@@ -31,6 +32,7 @@ app = FastAPI(title="ETL AI Platform", version="0.1.0", responses={
 app.add_exception_handler(DomainError, domain_error)
 app.include_router(auth_router)
 app.include_router(active_source_router)
+app.include_router(design_router)
 app.include_router(revision_router)
 app.include_router(queue_router)
 app.include_router(review_router)
