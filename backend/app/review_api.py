@@ -81,11 +81,28 @@ def stages(project_id: UUID, job_id: UUID, actor: Identity, environment_id: UUID
         rows = conn.execute('SELECT * FROM review_items WHERE project_id=%s AND job_id=%s ORDER BY created_at DESC',
                             (project_id,job_id)).fetchall()
         design_state=design_reviews.context(conn,project_id,job_id,environment_id)
+        revision=conn.execute('''SELECT spec FROM revisions WHERE project_id=%s AND job_id=%s AND id=%s''',
+                              (project_id,job_id,current['head_revision_id'])).fetchone() if current['head_revision_id'] else None
+        requirements_state=reviews.requirements_completeness(revision['spec'] if revision else {})
         return {'revision_id':current['head_revision_id'],'stages':[
-            {'stage':f'S{stage}','name':name,'ready':stage<3 or (stage==3 and design_state['ready']),
-             'blocking_reason':'CAPABILITY_NOT_READY' if stage>=4 else design_state['blocking_reason'] if stage==3 else None,
+            {'stage':f'S{stage}','name':name,
+             'ready':stage==1 or (stage==2 and requirements_state['ready']) or (stage==3 and design_state['ready']),
+             'blocking_reason':'CAPABILITY_NOT_READY' if stage>=4 else design_state['blocking_reason'] if stage==3 else 'SPEC_INCOMPLETE' if stage==2 and not requirements_state['ready'] else None,
              'reviews':[r for r in rows if r['stage']==stage and r['revision_id']==current['head_revision_id']]}
             for stage,(name,_) in reviews.STAGES.items()]}
+
+
+@router.get('/jobs/{job_id}/requirements-completeness')
+def requirements_completeness(project_id: UUID,job_id: UUID,actor: Identity):
+    with connect() as conn:
+        authorize(conn,actor,project_id)
+        current=service.job(conn,project_id,job_id)
+        revision=conn.execute('''SELECT id,digest,spec FROM revisions
+            WHERE project_id=%s AND job_id=%s AND id=%s''',
+            (project_id,job_id,current['head_revision_id'])).fetchone() if current['head_revision_id'] else None
+        return {'revision_id':revision['id'] if revision else None,
+                'revision_digest':revision['digest'] if revision else None,
+                **reviews.requirements_completeness(revision['spec'] if revision else {})}
 
 
 @router.post('/reviews/{review_id}/approve')

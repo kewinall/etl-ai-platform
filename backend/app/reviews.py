@@ -20,6 +20,34 @@ STAGES = {
 }
 
 
+def requirements_completeness(spec):
+    def text(value,limit=None):
+        return isinstance(value,str) and bool(value.strip()) and (limit is None or len(value)<=limit)
+    missing=[key for key in ('requirements','target') if not text(spec.get(key))]
+    sources=spec.get('sources')
+    if not isinstance(sources,list) or not sources or any(
+        not isinstance(source,dict) or not text(source.get('name')) or
+        not isinstance(source.get('fields'),list) or not source['fields'] or
+        any(not text(field) for field in source['fields'])
+        for source in (sources if isinstance(sources,list) else [])
+    ):
+        missing.append('sources.name/fields')
+    questions=spec.get('questions',[])
+    unresolved=[]; seen=set()
+    if not isinstance(questions,list) or len(questions)>50:
+        missing.append('questions')
+    else:
+        for index,item in enumerate(questions,1):
+            if (not isinstance(item,dict) or not text(item.get('id'),32)
+                or not text(item.get('question'),2000) or item['id'] in seen):
+                missing.append(f'questions.{index}')
+                continue
+            seen.add(item['id'])
+            if not text(item.get('answer'),4000):
+                unresolved.append(item['id'])
+    return {'ready':not missing and not unresolved,'missing':missing,'unresolved':unresolved}
+
+
 def evidence_snapshot(conn, project_id, revision_id, evidence):
     if not evidence or len(evidence)>20:
         raise DomainError(409,'EVIDENCE_REQUIRED','需要固定版本的審核證據。')
@@ -65,18 +93,10 @@ def snapshot(conn, project_id, job_id, revision_id, environment_id, stage, evide
         from app.design_reviews import snapshot as design_snapshot
         return design_snapshot(conn,project_id,job_id,revision,env,current,design_revision_id,evidence,snapshot)
     spec = revision['spec']
-    def text(value):
-        return isinstance(value,str) and bool(value.strip())
-    missing = [key for key in ('requirements','target') if not text(spec.get(key))]
-    sources = spec.get('sources')
-    if not isinstance(sources,list) or not sources or any(
-        not isinstance(source,dict) or not text(source.get('name')) or
-        not isinstance(source.get('fields'),list) or not source['fields'] or
-        any(not text(field) for field in source['fields']) for source in (sources if isinstance(sources,list) else [])
-    ):
-        missing.append('sources.name/fields')
-    if missing:
-        raise DomainError(409,'SPEC_INCOMPLETE','需求、來源與目標資訊尚未齊全。',missing=missing)
+    completeness=requirements_completeness(spec)
+    if not completeness['ready']:
+        raise DomainError(409,'SPEC_INCOMPLETE','需求、來源、目標與待釐清問題尚未齊全。',
+                          missing=completeness['missing'],unresolved=completeness['unresolved'])
     proof = evidence_snapshot(conn,project_id,revision_id,evidence)
     if STAGES[stage][1] not in {item['kind'] for item in proof}:
         raise DomainError(409,'EVIDENCE_REQUIRED','缺少此階段必要證據。')

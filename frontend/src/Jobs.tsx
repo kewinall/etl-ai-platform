@@ -8,10 +8,11 @@ import { SourceContracts } from './SourceContracts'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
 export type Buffer = { text: string; version: number; dirty: boolean }
-const initialSpec = { requirements: '', sources: [{ name: '', fields: [''] }], target: '' }
+const initialSpec = { requirements: '', sources: [{ name: '', fields: [''] }], target: '', questions: [] }
 type Artifact = { id: string; filename: string; digest: string }
 type Draft = { id: string; base_version: string; spec: Record<string, unknown>; created_at: string }
 type Stage = { stage: string; name: string; ready: boolean; blocking_reason: string | null; reviews: { status: string }[] }
+type Completeness = { revision_id: string | null; ready: boolean; missing: string[]; unresolved: string[] }
 
 export function Jobs({ base, context, environment, active, buffers, setBuffer }: {
   base: string; context: Context; environment: Environment | undefined; active: boolean;
@@ -51,6 +52,7 @@ function Editor({ base, jobId, context, environment, active, buffer, onBuffer, d
   const [design, setDesign] = useState<DesignVersion | null>(null)
   const [designState, setDesignState] = useState<{ ready: boolean; blocking_reason: string | null }>({ ready: false, blocking_reason: 'DESIGN_REQUIRED' })
   const [stages, setStages] = useState<Stage[]>([])
+  const [completeness, setCompleteness] = useState<Completeness | null>(null)
   const a = useAction(); const send = useCommand()
   const editable = context.roles.some(r => ['editor', 'project_admin'].includes(r))
   const canReadData = context.roles.some(r => ['data_reader', 'source_owner'].includes(r))
@@ -60,12 +62,14 @@ function Editor({ base, jobId, context, environment, active, buffer, onBuffer, d
     setJob(current); setRevisions(versions); setDrafts(savedDrafts.filter(d => !['design', 'testset'].includes(String(d.spec.kind))))
     if (!buffer) onBuffer({ text: JSON.stringify(versions[0]?.spec ?? initialSpec, null, 2), version: current.version, dirty: false })
     setStages((await api<{ stages: Stage[] }>(path + '/stages' + (environment ? '?environment_id=' + environment.id : ''))).stages)
+    setCompleteness(await api<Completeness>(path + '/requirements-completeness'))
     setDesign((await api<{ revision: DesignVersion | null }>(path + '/design')).revision)
     setDesignState(environment ? await api(path + '/design-review-context?environment_id=' + environment.id) : { ready: false, blocking_reason: 'ENVIRONMENT_REQUIRED' })
     setArtifacts(current.head_revision_id ? await api<Artifact[]>(base + '/artifacts?revision_id=' + current.head_revision_id) : [])
   }
   useEffect(() => { if (active) void a.run(refresh) }, [path, active, environment?.id])
   const stale = job !== null && job.version !== body.version
+  const requirementsReady = completeness?.ready && completeness.revision_id === job?.head_revision_id
   function parsed() {
     const value = JSON.parse(body.text)
     if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('規格必須是 JSON object。')
@@ -98,13 +102,17 @@ function Editor({ base, jobId, context, environment, active, buffer, onBuffer, d
     </details><hr/>
     <SourceContracts base={base} jobId={jobId} editable={editable} canUpload={context.roles.some(r => ['source_owner', 'editor', 'project_admin'].includes(r))} canReadData={canReadData} members={context.members} active={active} onUse={sources => { void a.run(async () => { onBuffer({ ...body, text: JSON.stringify({ ...parsed(), sources }, null, 2), dirty: true }); a.setMessage('來源說明已更新，請保存新修訂。') }) }}/><hr/>
     <h3>S2 需求審核</h3><p className="muted">送審綁定已保存修訂與目前環境，未保存的編輯內容不會送審。</p>
+    {completeness && <div className={requirementsReady ? 'notice' : 'notice error'} role="status">需求完整度：{requirementsReady ? '可準備送審' : '尚有待補內容'}
+      {completeness.missing.length > 0 && <p>缺少需求、來源、目標或問題內容：{completeness.missing.join('、')}</p>}
+      {completeness.unresolved.length > 0 && <p>待人工回答：{completeness.unresolved.join('、')}</p>}
+    </div>}
     {job?.head_revision_id && editable ? <>
       <Field label="新增需求證據內容"><textarea value={proof} onChange={e => setProof(e.target.value)} placeholder="記錄需求、來源用途、目標與核對依據"/></Field>
       <button disabled={a.busy || !proof.trim()} onClick={() => void a.run(async () => { const artifact = await send<Artifact>(base + '/artifacts', 'POST', { revision_id: job.head_revision_id, filename: 'requirements.txt', content: proof }); setProof(''); setArtifactId(artifact.id); await refresh(); a.setMessage('固定證據已保存。') })}>保存固定證據</button>
       <Field label="審核證據"><select value={artifactId} onChange={e => setArtifactId(e.target.value)}><option value="">選擇此修訂的證據</option>{artifacts.map(r => <option key={r.id} value={r.id}>{r.filename} · {r.digest.slice(0, 12)}</option>)}</select></Field>
       {artifactId && <a href={'/api' + base + '/artifacts/' + artifactId + '/download'}>下載選定證據</a>}
       <Field label="指定審核人"><select value={reviewer} onChange={e => setReviewer(e.target.value)}><option value="">選擇合格審核人</option>{context.members.filter(m => m.roles.includes('reviewer') && m.eligible_roles.includes('reviewer') && context.grants.some(g => g.user_id === m.user_id && g.environment_id === environment?.id && g.actions.includes('review'))).map(m => <option key={m.user_id} value={m.user_id}>{m.username}</option>)}</select></Field>
-      <button className="primary" disabled={a.busy || !environment || !artifactId || !reviewer || body.dirty || stale} onClick={() => void a.run(async () => { await send(path + '/reviews', 'POST', { revision_id: job.head_revision_id, environment_id: environment!.id, stage: 2, evidence: [{ artifact_id: artifactId, kind: 'requirements' }], reviewer_id: reviewer }); a.setMessage('已送審，請到審核中心處理。') })}>送出需求審核</button>
+      <button className="primary" disabled={a.busy || !environment || !artifactId || !reviewer || body.dirty || stale || !requirementsReady} onClick={() => void a.run(async () => { await send(path + '/reviews', 'POST', { revision_id: job.head_revision_id, environment_id: environment!.id, stage: 2, evidence: [{ artifact_id: artifactId, kind: 'requirements' }], reviewer_id: reviewer }); a.setMessage('已送審，請到審核中心處理。') })}>送出需求審核</button>
       {(!environment || body.dirty || stale) && <p className="muted fine">請先選擇環境，保存內容並確認版本一致。</p>}
     </> : <Empty>保存第一個修訂後，即可準備審核證據。</Empty>}
     <hr/><h3>S3 設計預覽與審核</h3>

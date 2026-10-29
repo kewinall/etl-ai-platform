@@ -1,18 +1,25 @@
 import { Field } from './ui'
 
 type Source = { name: string; fields: string[]; [key: string]: unknown }
+type Question = { id: string; question: string; answer: string }
 
 export function RequirementsForm({ value, disabled, onChange }: {
   value: Record<string, unknown>; disabled: boolean; onChange: (value: Record<string, unknown>) => void
 }) {
   const sources = Array.isArray(value.sources) ? value.sources : []
+  const questions = Array.isArray(value.questions) ? value.questions : []
   const compatible = (value.requirements === undefined || typeof value.requirements === 'string') &&
     (value.target === undefined || typeof value.target === 'string') &&
     (value.sources === undefined || Array.isArray(value.sources)) && sources.every(s => s && typeof s === 'object' &&
-      typeof s.name === 'string' && Array.isArray(s.fields) && s.fields.every((f: unknown) => typeof f === 'string'))
+      typeof s.name === 'string' && Array.isArray(s.fields) && s.fields.every((f: unknown) => typeof f === 'string')) &&
+    (value.questions === undefined || Array.isArray(value.questions)) && questions.every(q => q && typeof q === 'object' &&
+      typeof q.id === 'string' && typeof q.question === 'string' && typeof q.answer === 'string')
   if (!compatible) return <p className="notice">此修訂含進階格式。內容已保留，請使用下方進階編輯檢視。</p>
   function changeSource(index: number, patch: Partial<Source>) {
     onChange({ ...value, sources: sources.map((s, i) => i === index ? { ...s, ...patch } : s) })
+  }
+  function changeQuestion(index: number, patch: Partial<Question>) {
+    onChange({ ...value, questions: questions.map((q, i) => i === index ? { ...q, ...patch } : q) })
   }
   return <fieldset disabled={disabled} className="intake-form"><legend>需求說明</legend>
     <Field label="您希望完成什麼工作？"><textarea rows={5} value={String(value.requirements ?? '')}
@@ -29,6 +36,20 @@ export function RequirementsForm({ value, disabled, onChange }: {
       <button type="button" onClick={() => onChange({ ...value, sources: sources.filter((_, i) => i !== index) })}>移除來源說明 {index + 1}</button>
     </div>)}
     <button type="button" onClick={() => onChange({ ...value, sources: [...sources, { name: '', fields: [''] }] })}>新增來源說明</button>
+    <h3>待釐清問題與人工回答</h3><p className="muted fine">把仍有歧義的計算方式、欄位定義或例外處理記在這裡。未回答的問題會阻擋需求送審；回答會隨需求修訂固定保存。</p>
+    {questions.map((q: Question, index) => <div className="source-card" key={q.id}>
+      <h4>{q.id} · {q.answer.trim() ? '已回答' : '待回答'}</h4>
+      <Field label={`${q.id} 待釐清問題`}><textarea required maxLength={2000} rows={2} value={q.question}
+        onChange={e => changeQuestion(index, { question: e.target.value })}/></Field>
+      <Field label={`${q.id} 人工回答`}><textarea maxLength={4000} rows={3} value={q.answer}
+        onChange={e => changeQuestion(index, { answer: e.target.value })}/></Field>
+      <button type="button" onClick={() => onChange({ ...value, questions: questions.filter((_, i) => i !== index) })}>移除問題 {q.id}</button>
+    </div>)}
+    <button type="button" disabled={questions.length >= 50} onClick={() => {
+      let number = 1
+      while (questions.some((q: Question) => q.id === `Q${number}`)) number += 1
+      onChange({ ...value, questions: [...questions, { id: `Q${number}`, question: '', answer: '' }] })
+    }}>新增待釐清問題</button>
     <p className="muted fine">目前由您確認需求；AI 解析與建議尚未開放。表單保存後仍保留版本、衝突草稿與人工審核。</p>
   </fieldset>
 }
