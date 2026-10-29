@@ -1,6 +1,6 @@
-# P3-01 受控模型閘道：第一批契約
+# P3-01 受控模型閘道：契約與持久佇列批次
 
-本批只建立獨立 worker 將使用的 Codex CLI adapter 與版本化 JSON Schema，尚未加入 API、佇列、正式 AI worker 或模型呼叫；因此 S4–S7 仍顯示未就緒。`P3-01` 只有在專用 worker、訂閱登入、合成資料實際呼叫、佇列與重啟／失聯驗收完成後才可標為通過。
+第一批建立獨立 worker 將使用的 Codex CLI adapter 與版本化 JSON Schema。第二批加入內部持久佇列與不可變輸入快照，尚未開放提案 API、正式 AI worker 或模型呼叫；因此 S4–S7 仍顯示未就緒。`P3-01` 只有在專用 worker、訂閱登入、合成資料實際呼叫、佇列與重啟／失聯驗收完成後才可標為通過。
 
 ## 輸入與輸出
 
@@ -15,3 +15,9 @@
 後續 worker 容器必須只掛其專用登入資料與當次合成輸入，不能掛原檔、專案 repo、Docker socket 或資料庫密碼；API 不直接執行 CLI。訂閱登入使用專用 worker 的官方流程，不能複製主機個人 `auth.json`，也不能自動切換成 API key 計費。正式資料外送需另有核定清單與目的限制。CLI 旗標與 ChatGPT 登入方式依 [OpenAI Docs：非互動模式](https://learn.chatgpt.com/docs/non-interactive-mode)及[OpenAI Docs：Authentication](https://learn.chatgpt.com/docs/auth)核對；本機 CLI 0.162.1 的 `exec --help` 列出本批使用的旗標。
 
 驗證：`backend/tests/test_ai_gateway.py` 使用假 CLI，檢查 argv、最小環境、Schema、輸入政策、能力碼拒絕、超時清理與大小上限。真正模型輸出品質、額度、登入與網路治理尚未由此測試證明。
+
+## 持久佇列批次
+
+`021_ai_proposals.sql` 讓 `AI_PROPOSAL` 與既有 `CONTROLLED_TEST` 共用 AI 全平台單一執行槽，另存不可變的合成輸入快照、摘要與固定模型名稱。入列前逐次檢查專案管理資格、TRIAL 環境、目前 revision 與摘要；領取時重新檢查資格與版本。P1 受控測試 worker 只能領取 `CONTROLLED_TEST`，也不能把 AI 提案標為受控測試成功。失聯工作維持 `UNKNOWN` 並保留槽位，等待人工核對。這批沒有公開入列路由，也沒有消費 `AI_PROPOSAL` 的執行服務。
+
+驗證：`backend/tests/test_ai_queue.py` 在 PostgreSQL 檢查快照不可變、用途隔離、失聯 fencing、舊版與非合成輸入拒絕；完整 `make test-p1` 同時驗證既有佇列和獨立還原。

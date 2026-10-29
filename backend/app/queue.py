@@ -1,11 +1,13 @@
-"""Durable controlled-test queue. No model, subprocess or ETL execution authority."""
+"""Durable controlled-test and AI proposal queue, without model or ETL execution."""
+import re
 import secrets
 from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
-from app.access import Actor, authorize_environment
-from app.contracts import DomainError
+from app.access import Actor, authorize, authorize_environment
+from app.ai_gateway import ProposalInput
+from app.contracts import DomainError, digest
 from app.db import connect
 from app.events import emit
 from app.identity import token_digest
@@ -19,12 +21,19 @@ def lock_control(conn):
 def enqueue(conn, actor, project_id, job_id, revision_id, environment_id, kind, purpose):
     # Lock order is control -> job, shared by dispatch and command mutations.
     lock_control(conn)
-    authorize_environment(conn, actor, project_id, environment_id, 'execute')
+    if purpose == 'CONTROLLED_TEST':
+        authorize_environment(conn, actor, project_id, environment_id, 'execute')
+    elif purpose == 'AI_PROPOSAL' and kind == 'AI':
+        authorize(conn, actor, project_id, roles={'project_admin'})
+        environment = conn.execute('SELECT mode FROM environments WHERE project_id=%s AND id=%s',
+                                   (project_id,environment_id)).fetchone()
+        if not environment or environment['mode'] != 'TRIAL':
+            raise DomainError(409, 'AI_TRIAL_ONLY', 'AI 提案目前僅供隔離試用環境。')
+    else:
+        raise DomainError(409, 'CAPABILITY_NOT_READY', '此類工作尚未就緒。')
     current = job(conn, project_id, job_id, lock=True)
     if current['head_revision_id'] != revision_id:
         raise DomainError(409, 'STALE_REVISION', '只能排入目前修訂。')
-    if purpose != 'CONTROLLED_TEST':
-        raise DomainError(409, 'CAPABILITY_NOT_READY', 'P1 僅開放受控佇列測試；AI 與 Hop 尚未就緒。')
     conn.execute('INSERT INTO project_queue_limits(project_id) VALUES (%s) ON CONFLICT DO NOTHING', (project_id,))
     limit = conn.execute('SELECT max_pending FROM project_queue_limits WHERE project_id=%s', (project_id,)).fetchone()['max_pending']
     count = conn.execute("SELECT count(*) n FROM queue_tasks WHERE project_id=%s AND status IN ('QUEUED','RUNNING','UNKNOWN')", (project_id,)).fetchone()['n']
@@ -35,6 +44,32 @@ def enqueue(conn, actor, project_id, job_id, revision_id, environment_id, kind, 
         (uuid4(),project_id,job_id,revision_id,environment_id,actor.id,kind,purpose)).fetchone()
     emit(conn,actor.id,project_id,'queue_enqueued',row['id'],{'kind':kind,'purpose':purpose})
     return public_task(row)
+
+
+def enqueue_proposal(conn, actor, project_id, job_id, revision_id, environment_id, request, model):
+    authorize(conn, actor, project_id, roles={'project_admin'})
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', model):
+        raise DomainError(409, 'MODEL_NOT_CONFIGURED', '尚未固定試用模型。')
+    if not isinstance(request, ProposalInput):
+        raise DomainError(422, 'MODEL_INPUT_INVALID', '提案輸入格式不正確。')
+    try:
+        request = ProposalInput.model_validate(request.model_dump())
+    except ValueError as error:
+        raise DomainError(422, 'MODEL_INPUT_INVALID', '提案輸入格式不正確。') from error
+    current = job(conn, project_id, job_id)
+    revision = conn.execute('SELECT digest FROM revisions WHERE project_id=%s AND job_id=%s AND id=%s',
+                            (project_id,job_id,revision_id)).fetchone()
+    if not revision or current['head_revision_id'] != revision_id or request.revision_digest != revision['digest']:
+        raise DomainError(409, 'AI_REVISION_CHANGED', '需求版本已改變，請重新確認送出內容。')
+    task = enqueue(conn, actor, project_id, job_id, revision_id, environment_id, 'AI', 'AI_PROPOSAL')
+    snapshot = request.model_dump(mode='json')
+    fingerprint = digest(snapshot)
+    conn.execute('''INSERT INTO ai_proposal_inputs(task_id,project_id,job_id,revision_id,created_by,
+        input_digest,model,snapshot) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)''',
+        (task['id'],project_id,job_id,revision_id,actor.id,fingerprint,model,Jsonb(snapshot)))
+    emit(conn,actor.id,project_id,'ai_proposal_requested',task['id'],
+         {'job_id':str(job_id),'revision_id':str(revision_id),'input_digest':fingerprint})
+    return {**task,'input_digest':fingerprint,'model':model}
 
 
 def public_task(row):
@@ -49,9 +84,11 @@ def expire(conn):
         emit(conn,row['created_by'],row['project_id'],'queue_unknown',row['id'],{'epoch':row['epoch']})
 
 
-def claim(kind, worker_id):
+def claim(kind, worker_id, purpose='CONTROLLED_TEST'):
     if kind not in {'AI','HOP'}:
         raise ValueError('unsupported queue kind')
+    if purpose not in {'CONTROLLED_TEST','AI_PROPOSAL'} or purpose == 'AI_PROPOSAL' and kind != 'AI':
+        raise ValueError('unsupported queue purpose')
     with connect() as conn:
         control = lock_control(conn)
         expire(conn)
@@ -59,11 +96,14 @@ def claim(kind, worker_id):
             return None
         # A bounded queue and control lock make eligibility/FIFO deterministic.
         rows = conn.execute('''SELECT t.* FROM queue_tasks t JOIN project_queue_limits q ON q.project_id=t.project_id
-            WHERE t.kind=%s AND t.status='QUEUED' ORDER BY q.last_dispatch,t.sequence
-            FOR UPDATE OF t SKIP LOCKED''', (kind,)).fetchall()
+            WHERE t.kind=%s AND t.purpose=%s AND t.status='QUEUED' ORDER BY q.last_dispatch,t.sequence
+            FOR UPDATE OF t SKIP LOCKED''', (kind,purpose)).fetchall()
         for row in rows:
             try:
-                authorize_environment(conn,Actor(row['created_by']),row['project_id'],row['environment_id'],'execute')
+                if purpose == 'AI_PROPOSAL':
+                    authorize(conn,Actor(row['created_by']),row['project_id'],roles={'project_admin'})
+                else:
+                    authorize_environment(conn,Actor(row['created_by']),row['project_id'],row['environment_id'],'execute')
                 current = job(conn,row['project_id'],row['job_id'],lock=True)
                 if current['head_revision_id'] != row['revision_id']:
                     raise DomainError(409,'STALE_REVISION','排隊修訂已過期。')
@@ -83,13 +123,15 @@ def claim(kind, worker_id):
 
 
 def worker_update(task_id, worker_id, epoch, lease_token, finish=False):
-    stale = False
+    rejection = None
     with connect() as conn:
         lock_control(conn)
         expire(conn)
         row = conn.execute('SELECT * FROM queue_tasks WHERE id=%s FOR UPDATE',(task_id,)).fetchone()
         if not row or row['status'] != 'RUNNING' or row['worker_id'] != worker_id or row['epoch'] != epoch or not secrets.compare_digest(row['lease_digest'],token_digest(lease_token)):
-            stale = True
+            rejection = 'WORKER_FENCED'
+        elif finish and row['purpose'] != 'CONTROLLED_TEST':
+            rejection = 'WORKER_PURPOSE_MISMATCH'
         elif finish:
             # Only this fixed synthetic result is executable in P1. Result and
             # terminal state commit together, fenced by epoch/token/status.
@@ -100,8 +142,10 @@ def worker_update(task_id, worker_id, epoch, lease_token, finish=False):
         else:
             conn.execute('UPDATE queue_tasks SET heartbeat_at=now() WHERE id=%s',(task_id,))
     # Commit UNKNOWN before returning stale-worker rejection.
-    if stale:
+    if rejection == 'WORKER_FENCED':
         raise DomainError(409,'WORKER_FENCED','工作已失聯或 lease 不符，拒絕回報。')
+    if rejection:
+        raise DomainError(409,rejection,'受控測試 worker 不能完成 AI 提案。')
 
 
 def reconcile_test(conn, actor, project_id, task_id, reason):
