@@ -33,6 +33,7 @@ backend-test:
     - pip install -r backend/requirements-dev.lock
     - ruff check backend scripts
     - python scripts/export_openapi.py --check
+    - python scripts/export_design_schema.py --check
     - PYTHONPATH=backend pytest -q backend/tests
 
 image-build:

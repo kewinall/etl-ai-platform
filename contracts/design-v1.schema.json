@@ -1,0 +1,885 @@
+{
+  "$defs": {
+    "Aggregate": {
+      "additionalProperties": false,
+      "properties": {
+        "groups": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Groups",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Input",
+          "type": "string"
+        },
+        "metrics": {
+          "items": {
+            "$ref": "#/$defs/Metric"
+          },
+          "minItems": 1,
+          "title": "Metrics",
+          "type": "array"
+        },
+        "op": {
+          "const": "AGGREGATE",
+          "title": "Op",
+          "type": "string"
+        },
+        "requirement_ids": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "input",
+        "requirement_ids",
+        "op",
+        "groups",
+        "metrics"
+      ],
+      "title": "Aggregate",
+      "type": "object"
+    },
+    "Cast": {
+      "additionalProperties": false,
+      "properties": {
+        "conversions": {
+          "items": {
+            "$ref": "#/$defs/Conversion"
+          },
+          "minItems": 1,
+          "title": "Conversions",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Input",
+          "type": "string"
+        },
+        "op": {
+          "const": "CAST",
+          "title": "Op",
+          "type": "string"
+        },
+        "requirement_ids": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "input",
+        "requirement_ids",
+        "op",
+        "conversions"
+      ],
+      "title": "Cast",
+      "type": "object"
+    },
+    "Conversion": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/FieldInput"
+        },
+        "rounding": {
+          "default": "ERROR",
+          "enum": [
+            "ERROR",
+            "HALF_UP",
+            "HALF_EVEN"
+          ],
+          "title": "Rounding",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "Conversion",
+      "type": "object"
+    },
+    "Deduplicate": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Input",
+          "type": "string"
+        },
+        "keys": {
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Keys",
+          "type": "array"
+        },
+        "null_keys": {
+          "enum": [
+            "REJECT",
+            "GROUP"
+          ],
+          "title": "Null Keys",
+          "type": "string"
+        },
+        "op": {
+          "const": "DEDUPLICATE",
+          "title": "Op",
+          "type": "string"
+        },
+        "order": {
+          "items": {
+            "$ref": "#/$defs/Order"
+          },
+          "minItems": 1,
+          "title": "Order",
+          "type": "array"
+        },
+        "requirement_ids": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        },
+        "ties": {
+          "const": "REJECT",
+          "default": "REJECT",
+          "title": "Ties",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "input",
+        "requirement_ids",
+        "op",
+        "keys",
+        "order",
+        "null_keys"
+      ],
+      "title": "Deduplicate",
+      "type": "object"
+    },
+    "FieldInput": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_length": {
+          "anyOf": [
+            {
+              "maximum": 1048576,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Byte Length"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format"
+        },
+        "length": {
+          "anyOf": [
+            {
+              "maximum": 1048576,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Length"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "nullable": {
+          "default": true,
+          "title": "Nullable",
+          "type": "boolean"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "maximum": 38,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precision"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "maximum": 38,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "timezone": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timezone"
+        },
+        "type": {
+          "enum": [
+            "STRING",
+            "INT64",
+            "DECIMAL",
+            "BOOLEAN",
+            "DATE",
+            "DATETIME"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "FieldInput",
+      "type": "object"
+    },
+    "Filter": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Input",
+          "type": "string"
+        },
+        "op": {
+          "const": "FILTER",
+          "title": "Op",
+          "type": "string"
+        },
+        "predicates": {
+          "items": {
+            "$ref": "#/$defs/Predicate"
+          },
+          "minItems": 1,
+          "title": "Predicates",
+          "type": "array"
+        },
+        "requirement_ids": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "input",
+        "requirement_ids",
+        "op",
+        "predicates"
+      ],
+      "title": "Filter",
+      "type": "object"
+    },
+    "JoinKey": {
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Left",
+          "type": "string"
+        },
+        "right": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Right",
+          "type": "string"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "title": "JoinKey",
+      "type": "object"
+    },
+    "LeftJoin": {
+      "additionalProperties": false,
+      "properties": {
+        "cardinality": {
+          "enum": [
+            "ONE_TO_ONE",
+            "MANY_TO_ONE",
+            "ONE_TO_MANY"
+          ],
+          "title": "Cardinality",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Input",
+          "type": "string"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/JoinKey"
+          },
+          "minItems": 1,
+          "title": "Keys",
+          "type": "array"
+        },
+        "left_prefix": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Left Prefix",
+          "type": "string"
+        },
+        "op": {
+          "const": "LEFT_JOIN",
+          "title": "Op",
+          "type": "string"
+        },
+        "requirement_ids": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        },
+        "right": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Right",
+          "type": "string"
+        },
+        "right_prefix": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Right Prefix",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "input",
+        "requirement_ids",
+        "op",
+        "right",
+        "keys",
+        "cardinality",
+        "left_prefix",
+        "right_prefix"
+      ],
+      "title": "LeftJoin",
+      "type": "object"
+    },
+    "Mapping": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "target": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "title": "Mapping",
+      "type": "object"
+    },
+    "Metric": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "enum": [
+            "COUNT_ROWS",
+            "COUNT_NON_NULL",
+            "SUM",
+            "MIN",
+            "MAX"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "output": {
+          "$ref": "#/$defs/FieldInput"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "required": [
+        "op",
+        "output"
+      ],
+      "title": "Metric",
+      "type": "object"
+    },
+    "Order": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "enum": [
+            "ASC",
+            "DESC"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "field": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Field",
+          "type": "string"
+        },
+        "nulls": {
+          "default": "LAST",
+          "enum": [
+            "FIRST",
+            "LAST"
+          ],
+          "title": "Nulls",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "direction"
+      ],
+      "title": "Order",
+      "type": "object"
+    },
+    "Predicate": {
+      "additionalProperties": false,
+      "properties": {
+        "comparison": {
+          "enum": [
+            "EQ",
+            "NE",
+            "LT",
+            "LE",
+            "GT",
+            "GE",
+            "IS_NULL",
+            "IS_NOT_NULL"
+          ],
+          "title": "Comparison",
+          "type": "string"
+        },
+        "field": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Field",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "field",
+        "comparison"
+      ],
+      "title": "Predicate",
+      "type": "object"
+    },
+    "Requirement": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Acceptance",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "acceptance"
+      ],
+      "title": "Requirement",
+      "type": "object"
+    },
+    "Select": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/Mapping"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Input",
+          "type": "string"
+        },
+        "op": {
+          "const": "SELECT",
+          "title": "Op",
+          "type": "string"
+        },
+        "requirement_ids": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "input",
+        "requirement_ids",
+        "op",
+        "columns"
+      ],
+      "title": "Select",
+      "type": "object"
+    },
+    "Sort": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "input": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Input",
+          "type": "string"
+        },
+        "op": {
+          "const": "SORT",
+          "title": "Op",
+          "type": "string"
+        },
+        "order": {
+          "items": {
+            "$ref": "#/$defs/Order"
+          },
+          "minItems": 1,
+          "title": "Order",
+          "type": "array"
+        },
+        "requirement_ids": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "input",
+        "requirement_ids",
+        "op",
+        "order"
+      ],
+      "title": "Sort",
+      "type": "object"
+    },
+    "SourceBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "contract_revision_id": {
+          "pattern": "^[0-9a-f-]{36}$",
+          "title": "Contract Revision Id",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "source_id": {
+          "pattern": "^[0-9a-f-]{36}$",
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source_id",
+        "contract_revision_id"
+      ],
+      "title": "SourceBinding",
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "connection_ref": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Connection Ref",
+          "type": "string"
+        },
+        "error_policy": {
+          "const": "REJECT_BATCH",
+          "default": "REJECT_BATCH",
+          "title": "Error Policy",
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/FieldInput"
+          },
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "mode": {
+          "const": "APPEND",
+          "default": "APPEND",
+          "title": "Mode",
+          "type": "string"
+        },
+        "schema_name": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+          "title": "Schema Name",
+          "type": "string"
+        },
+        "table_name": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+          "title": "Table Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "connection_ref",
+        "schema_name",
+        "table_name",
+        "fields"
+      ],
+      "title": "Target",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "output": {
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+      "title": "Output",
+      "type": "string"
+    },
+    "requirements": {
+      "items": {
+        "$ref": "#/$defs/Requirement"
+      },
+      "minItems": 1,
+      "title": "Requirements",
+      "type": "array"
+    },
+    "rules": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "AGGREGATE": "#/$defs/Aggregate",
+            "CAST": "#/$defs/Cast",
+            "DEDUPLICATE": "#/$defs/Deduplicate",
+            "FILTER": "#/$defs/Filter",
+            "LEFT_JOIN": "#/$defs/LeftJoin",
+            "SELECT": "#/$defs/Select",
+            "SORT": "#/$defs/Sort"
+          },
+          "propertyName": "op"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Select"
+          },
+          {
+            "$ref": "#/$defs/Cast"
+          },
+          {
+            "$ref": "#/$defs/Filter"
+          },
+          {
+            "$ref": "#/$defs/Sort"
+          },
+          {
+            "$ref": "#/$defs/Deduplicate"
+          },
+          {
+            "$ref": "#/$defs/Aggregate"
+          },
+          {
+            "$ref": "#/$defs/LeftJoin"
+          }
+        ]
+      },
+      "minItems": 1,
+      "title": "Rules",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceBinding"
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
+    }
+  },
+  "required": [
+    "requirements",
+    "sources",
+    "rules",
+    "output",
+    "target"
+  ],
+  "title": "Design",
+  "type": "object"
+}
