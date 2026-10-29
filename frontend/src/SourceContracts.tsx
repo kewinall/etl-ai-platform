@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from './api'
+import { SourceUploads } from './SourceUploads'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
 type Kind = 'STRING' | 'INT64' | 'DECIMAL' | 'BOOLEAN' | 'DATE' | 'DATETIME'
@@ -7,13 +8,13 @@ type Column = { name: string; type: Kind; nullable: boolean; length?: number | n
   precision?: number | null; scale?: number | null; timezone?: string | null; format?: string | null }
 type Contract = { name: string; description: string; data_nature: string; required: boolean; format: 'CSV' | 'XLSX';
   fields: Column[]; sheet_name: string | null; header_row: number; last_row: number | null }
-type Source = { id: string; version: number; contract: Contract; digest: string }
+type Source = { id: string; head_revision_id: string; version: number; contract: Contract; digest: string }
 const blank = (): Contract => ({ name: '', description: '', data_nature: '合成資料', required: true, format: 'CSV',
   fields: [{ name: '', type: 'STRING', nullable: true }], sheet_name: null, header_row: 1, last_row: null })
 const kinds: [Kind, string][] = [['STRING', '文字'], ['INT64', '整數'], ['DECIMAL', '精確小數'], ['BOOLEAN', '是／否'], ['DATE', '日期'], ['DATETIME', '日期時間']]
 
-export function SourceContracts({ base, jobId, editable, active, onUse }: {
-  base: string; jobId: string; editable: boolean; active: boolean; onUse: (sources: { name: string; fields: string[] }[]) => void
+export function SourceContracts({ base, jobId, editable, canUpload, active, onUse }: {
+  base: string; jobId: string; editable: boolean; canUpload: boolean; active: boolean; onUse: (sources: { name: string; fields: string[] }[]) => void
 }) {
   const [sources, setSources] = useState<Source[]>([])
   const [form, setForm] = useState<Contract>(blank)
@@ -75,5 +76,6 @@ export function SourceContracts({ base, jobId, editable, active, onUse }: {
       </fieldset>)}
       <div className="actions"><button type="button" onClick={() => setForm({ ...form, fields: [...form.fields, { name: '', type: 'STRING', nullable: true }] })}>新增欄位</button><button className="primary">保存來源資料規格</button><button type="button" onClick={() => setOpen(false)}>關閉表單</button></div>
     </fieldset></form>}
+    <SourceUploads base={base} jobId={jobId} sources={sources} editable={editable} canUpload={canUpload} active={active}/>
   </section>
 }

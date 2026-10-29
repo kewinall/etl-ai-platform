@@ -9,17 +9,17 @@ export function commandKey(): string {
   return Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('')
 }
 
-export async function api<T>(path: string, method = 'GET', body?: unknown, options: { key?: string; version?: number } = {}): Promise<T> {
+export async function api<T>(path: string, method = 'GET', body?: unknown, options: { key?: string; version?: number; binary?: boolean } = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (method !== 'GET') {
-    headers['Content-Type'] = 'application/json'
+    headers['Content-Type'] = options.binary ? 'application/octet-stream' : 'application/json'
     headers['Idempotency-Key'] = options.key ?? commandKey()
     headers['X-CSRF-Token'] = decodeURIComponent(document.cookie.split('; ').find(c => c.startsWith('etl_csrf='))?.split('=')[1] ?? '')
   }
   if (options.version !== undefined) headers['If-Match'] = `"${options.version}"`
   let response: Response
   try {
-    response = await fetch('/api' + path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) })
+    response = await fetch('/api' + path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : options.binary ? body as BodyInit : JSON.stringify(body) })
   } catch {
     throw new ApiError(0, 'NETWORK_ERROR', '連線中斷。內容仍保留，請確認連線後重試原操作。', {}, '')
   }

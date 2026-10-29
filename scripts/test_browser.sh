@@ -9,15 +9,19 @@ chmod 700 "$state"
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 origin="http://127.0.0.1:$port"
 cleanup() {
-    docker rm -f "$run_id-web" "$run_id-api" "$run_id-db" >/dev/null 2>&1 || true
+    docker rm -f "$run_id-web" "$run_id-parser" "$run_id-api" "$run_id-db" >/dev/null 2>&1 || true
     docker network rm "$run_id" >/dev/null 2>&1 || true
     docker network rm "$run_id-edge" >/dev/null 2>&1 || true
+    docker volume rm "$run_id-artifacts" "$run_id-scratch" >/dev/null 2>&1 || true
     rm -f "$state/activation.txt"
 }
 trap cleanup EXIT INT TERM
 docker build -t "$run_id-api" backend > "$state/api-build.log" 2>&1
 docker build -t "$run_id-web" frontend > "$state/web-build.log" 2>&1
 docker build -t "$run_id-db" database > "$state/db-build.log" 2>&1
+docker volume create "$run_id-artifacts" >/dev/null
+docker volume create "$run_id-scratch" >/dev/null
+docker run --rm --network none --user 0:0 -v "$run_id-artifacts:/artifacts" -v "$run_id-scratch:/scratch" "$run_id-api" sh -c 'chown 10001:10001 /artifacts /scratch && chmod 0700 /artifacts /scratch'
 docker network create --internal "$run_id" >/dev/null
 docker network create "$run_id-edge" >/dev/null
 docker run -d --name "$run_id-db" --network "$run_id" --network-alias db --memory 768m \
@@ -25,12 +29,15 @@ docker run -d --name "$run_id-db" --network "$run_id" --network-alias db --memor
 i=0
 until docker exec "$run_id-db" pg_isready -U postgres -d etl_ai_test >/dev/null; do i=$((i+1)); test "$i" -lt 30; sleep 1; done
 docker run -d --name "$run_id-api" --network "$run_id" --network-alias api --memory 384m \
-    -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test -e ETL_AI_MODE=trial_http \
+    -v "$run_id-artifacts:/tmp/artifacts" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test -e ETL_AI_MODE=trial_http \
     -e ETL_AI_ORIGIN="$origin" -e ETL_AI_IDENTITY_KEY_FILE=/tmp/identity_key -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts \
     "$run_id-api" sh -c 'python -m app.migrate && python -c "import os; from pathlib import Path; Path(\"/tmp/identity_key\").write_bytes(os.urandom(32))" && uvicorn app.main:app --host 0.0.0.0 --port 8000' >/dev/null
 i=0
 until docker exec "$run_id-api" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/api/health/live")' >/dev/null 2>&1; do i=$((i+1)); test "$i" -lt 30; sleep 1; done
 docker exec -d "$run_id-api" python -m app.events
+docker run -d --name "$run_id-parser" --network "$run_id" --memory 2g --cpus 1 --pids-limit 32 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$run_id-artifacts:/var/lib/etl-ai/artifacts:ro" -v "$run_id-scratch:/var/lib/etl-ai/parser-scratch" \
+    -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test "$run_id-api" python -m app.parse_worker >/dev/null
 docker exec "$run_id-api" python -m app.bootstrap --output /tmp/activation.txt >/dev/null
 docker cp "$run_id-api:/tmp/activation.txt" "$state/activation.txt" >/dev/null
 chmod 600 "$state/activation.txt"
