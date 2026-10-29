@@ -1,13 +1,15 @@
 import hashlib
 import os
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from app import ops_contract, service, source_intakes, uploads
+from app import ops_contract, parser_dispatch, service, source_intakes, uploads
 from app.access import Actor
 from app.contracts import DomainError
 from app.db import connect
+from app.parse_worker import run_once
+from app.parser_reconcile import reconcile
 from test_auth import admin, auth_env
 from test_reviews import review_project
 from test_uploads import source
@@ -23,6 +25,14 @@ def begin(actor,project,job,raw=RAW,key='intake-begin'):
     return service.command(actor,project,key,{'operation':'begin_intake',**data},
                            lambda conn:source_intakes.begin(conn,actor,project,job,data),
                            roles=uploads.ROLES)
+
+
+def sealed(actor,project,job,raw=RAW):
+    intake,_=begin(actor,project,job,raw,key=str(uuid4()))
+    with connect() as conn:
+        source_intakes.append(conn,actor,project,intake['id'],0,raw)
+        source_intakes.finalize(conn,actor,project,intake['id'])
+    return intake
 
 
 def test_intake_resume_hash_immutable_manifest_and_project_binding(review_project):
@@ -101,3 +111,78 @@ def test_intake_input_limits_and_revoked_role(review_project):
     with pytest.raises(DomainError) as error,connect() as conn:
         source_intakes.append(conn,actor,project,intake['id'],0,RAW)
     assert error.value.status==403
+
+
+def test_intake_parser_receipt_is_immutable_and_no_contract_is_created(review_project,tmp_path):
+    _,c,uid,base,job,_=review_project
+    project=UUID(base.split('/')[-1]); actor=Actor(UUID(uid)); jid=UUID(job)
+    intake=sealed(actor,project,jid)
+    assert run_once(uuid4(),tmp_path/'scratch')
+    with connect() as conn:
+        row=source_intakes.get(conn,project,intake['id'])
+        receipt=conn.execute('SELECT * FROM intake_validations WHERE intake_id=%s',(intake['id'],)).fetchone()
+        attempt=conn.execute('SELECT * FROM parser_attempts WHERE intake_id=%s',(intake['id'],)).fetchone()
+        assert row['status']=='VALID' and receipt['valid'] and attempt['status']=='COMPLETED'
+        assert receipt['result']['result']['columns']==['id','amount']
+        assert receipt['result']['result']['type_suggestions']['fields'][0]['type']=='STRING'
+        assert 'preview' not in receipt['result']['result']
+        assert not conn.execute('SELECT 1 FROM sources WHERE project_id=%s',(project,)).fetchone()
+    assert c.get(base+f'/jobs/{job}/sources').json()==[]
+    with pytest.raises(psycopg.errors.CheckViolation),connect() as conn:
+        conn.execute('DELETE FROM intake_validations WHERE intake_id=%s',(intake['id'],))
+    with pytest.raises(DomainError) as error:
+        parser_dispatch.finish(attempt,receipt['result'])
+    assert error.value.code=='PARSER_STALE_LEASE'
+
+
+def test_intake_revoked_before_claim_gets_negative_receipt(review_project,tmp_path):
+    _,c,uid,base,job,_=review_project
+    project=UUID(base.split('/')[-1]); actor=Actor(UUID(uid)); jid=UUID(job)
+    intake=sealed(actor,project,jid)
+    assert c.put(base+f'/members/{uid}',json={'roles':[]}).status_code==200
+    assert run_once(uuid4(),tmp_path/'scratch')
+    with connect() as conn:
+        receipt=conn.execute('SELECT * FROM intake_validations WHERE intake_id=%s',(intake['id'],)).fetchone()
+        assert not receipt['valid'] and receipt['result']['code']=='UPLOAD_AUTHORITY_CHANGED'
+
+
+def test_intake_unknown_retains_slot_until_stopped_container_reconcile(review_project):
+    _,_c,uid,base,job,_=review_project
+    project=UUID(base.split('/')[-1]); actor=Actor(UUID(uid)); jid=UUID(job)
+    intake=sealed(actor,project,jid)
+    attempt=parser_dispatch.claim(uuid4())['attempt']
+    assert str(attempt['intake_id'])==intake['id'] and attempt['upload_id'] is None
+    assert parser_dispatch.finish(attempt,{'valid':False,'code':'PARSER_PROCESS_FAILED'})['status']=='UNKNOWN'
+    assert parser_dispatch.claim(uuid4()) is None
+    with pytest.raises(DomainError) as error:
+        parser_dispatch.finish(attempt,{'valid':False,'code':'CSV_INVALID'})
+    assert error.value.code=='PARSER_STALE_LEASE'
+    with connect() as conn:
+        operator=conn.execute('SELECT id FROM users WHERE is_admin').fetchone()['id']
+    proof=[{'project':'etl-ai-trial','service':'parser','running':False,'pid':0,
+            'status':'exited','container':'synthetic-stopped'}]
+    ops_contract.pause()
+    assert reconcile(attempt['id'],attempt['epoch'],'Verified stopped intake worker',proof,operator)['status']=='ABANDONED'
+    with connect() as conn:
+        assert source_intakes.get(conn,project,intake['id'])['status']=='ABANDONED'
+        assert not conn.execute('SELECT 1 FROM intake_validations WHERE intake_id=%s',(intake['id'],)).fetchone()
+    ops_contract.resume()
+
+
+def test_intake_heartbeat_expiry_retains_global_slot(review_project):
+    _,_c,uid,base,job,_=review_project
+    project=UUID(base.split('/')[-1]); actor=Actor(UUID(uid)); jid=UUID(job)
+    intake=sealed(actor,project,jid)
+    attempt=parser_dispatch.claim(uuid4())['attempt']
+    with connect() as conn:
+        conn.execute("UPDATE parser_attempts SET heartbeat_at=clock_timestamp()-interval '61 seconds' WHERE id=%s",
+                     (attempt['id'],))
+    assert parser_dispatch.claim(uuid4()) is None
+    assert not parser_dispatch.heartbeat(attempt)
+    with pytest.raises(DomainError) as error:
+        parser_dispatch.finish(attempt,{'valid':False,'code':'CSV_INVALID'})
+    assert error.value.code=='PARSER_STALE_LEASE'
+    with connect() as conn:
+        row=conn.execute('SELECT status,error_code FROM parser_attempts WHERE id=%s',(attempt['id'],)).fetchone()
+        assert row=={'status':'UNKNOWN','error_code':'HEARTBEAT_EXPIRED'}
+        assert source_intakes.get(conn,project,intake['id'])['status']=='PARSING'

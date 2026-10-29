@@ -6,7 +6,7 @@ import secrets
 import sys
 import tempfile
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from app import active_sources, ops_contract, source_intakes
@@ -14,6 +14,7 @@ from app.access import Actor
 from app.db import connect
 from app.identity import bootstrap_token
 from app.migrate import migrate
+from app.parse_worker import run_once
 from psycopg.conninfo import make_conninfo
 from test_active_sources import choose, ready_upload
 from test_auth import ORIGIN, activate, client, create_user, sign_in
@@ -81,12 +82,13 @@ if mode=='seed':
         with connect() as conn:
             source_intakes.append(conn,actor,project_id,intake['id'],0,intake_raw)
             source_intakes.finalize(conn,actor,project_id,intake['id'])
+        assert run_once(uuid4(),root/'scratch')
         c.close(); a.close()
 with connect() as conn:
     job=conn.execute("SELECT id,project_id FROM jobs WHERE name='Restore dataset'").fetchone()
     ready=active_sources.readiness(conn,job['project_id'],job['id'],'2026-10-29','B01')
     assert ready['status']=='READY_FOR_MANUAL_START' and ready['automatic_start'] is False
-    for table,count in [('source_validations',2),('source_confirmations',2),('source_intakes',1),('intake_chunks',1),('parser_attempts',2),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
+    for table,count in [('source_validations',2),('source_confirmations',2),('source_intakes',1),('intake_chunks',1),('intake_validations',1),('parser_attempts',3),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
         from psycopg import sql
         assert conn.execute(sql.SQL('SELECT count(*) n FROM {}').format(sql.Identifier(table))).fetchone()['n']==count
     assert not conn.execute("SELECT 1 FROM parser_attempts WHERE status!='COMPLETED'").fetchone()

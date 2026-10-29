@@ -3,7 +3,7 @@ import json
 import sys
 from uuid import UUID
 
-from app import service, uploads
+from app import service, source_intakes, uploads
 from app.access import Actor, require_admin
 from app.contracts import DomainError, digest
 from app.db import connect
@@ -25,16 +25,23 @@ def reconcile(attempt_id,epoch,reason,evidence,operator_id):
         attempt=conn.execute('SELECT * FROM parser_attempts WHERE id=%s AND epoch=%s FOR UPDATE',(attempt_id,epoch)).fetchone()
         if not attempt or attempt['status']!='UNKNOWN':
             raise DomainError(409,'PARSER_RECONCILIATION_CONFLICT','只可核對指定版本的失聯嘗試。')
-        upload=uploads.get(conn,attempt['project_id'],attempt['upload_id'])
-        service.job(conn,upload['project_id'],upload['job_id'],lock=True)
-        upload=uploads.get(conn,upload['project_id'],upload['id'],True)
-        if upload['status']!='PARSING':
+        intake_mode=attempt['intake_id'] is not None
+        get=source_intakes.get if intake_mode else uploads.get
+        resource=get(conn,attempt['project_id'],attempt['intake_id'] if intake_mode else attempt['upload_id'])
+        service.job(conn,resource['project_id'],resource['job_id'],lock=True)
+        resource=get(conn,resource['project_id'],resource['id'],True)
+        if resource['status']!='PARSING':
             raise DomainError(409,'PARSER_RECONCILIATION_CONFLICT','上傳狀態已變更。')
         conn.execute("UPDATE parser_attempts SET status='ABANDONED',finished_at=clock_timestamp() WHERE id=%s",(attempt_id,))
-        conn.execute("UPDATE source_uploads SET status='ABANDONED' WHERE id=%s",(upload['id'],))
-        emit(conn,operator_id,upload['project_id'],'parser_reconciled',upload['id'],
-             {'attempt_id':str(attempt_id),'epoch':epoch,'reason':reason.strip(),
-              'operator':'local_host','stopped_containers':evidence,'evidence_digest':digest(evidence),'automatic_replay':False},recipients=[upload['created_by']])
+        conn.execute('UPDATE '+('source_intakes' if intake_mode else 'source_uploads')+" SET status='ABANDONED' WHERE id=%s",
+                     (resource['id'],))
+        details={'attempt_id':str(attempt_id),'epoch':epoch,'reason':reason.strip(),
+                 'operator':'local_host','stopped_containers':evidence,'evidence_digest':digest(evidence),
+                 'automatic_replay':False}
+        if intake_mode:
+            details['resource_type']='intake'
+        emit(conn,operator_id,resource['project_id'],'parser_reconciled',resource['id'],
+             details,recipients=[resource['created_by']])
         return {'status':'ABANDONED','upload_status':'ABANDONED','automatic_replay':False,'dispatch_paused':True}
 
 

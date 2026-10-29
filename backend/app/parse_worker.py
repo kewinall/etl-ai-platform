@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import psycopg
 
-from app import parser_dispatch, uploads
+from app import parser_dispatch, source_intakes, uploads
 from app.contracts import DomainError
 from app.parse_runner import run_parse
 
@@ -29,9 +29,10 @@ def run_once(worker_id,scratch):
             elif shutil.disk_usage(root).free<8*1024**3:
                 result={'valid':False,'code':'PARSER_SCRATCH_SPACE'}
             else:
-                result=run_parse(uploads.path(upload,upload['original_id']),claim['contract'],
+                source_path=(source_intakes.path if claim['mode']=='discover' else uploads.path)
+                result=run_parse(source_path(upload,upload['original_id']),claim['contract'],
                     upload['expected_digest'],upload['expected_bytes'],root,
-                    heartbeat=lambda:parser_dispatch.heartbeat(attempt))
+                    heartbeat=lambda:parser_dispatch.heartbeat(attempt),mode=claim['mode'])
     except (OSError,RuntimeError,psycopg.Error):
         result={'valid':False,'code':'PARSER_WORKER_FAILED'}
     try:
