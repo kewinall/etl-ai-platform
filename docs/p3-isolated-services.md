@@ -7,3 +7,5 @@
 `trial_ops` 的 release 登錄會要求同 commit CI 成功及固定的 API、web、DB、model 映像 ID。模型登入和 socket volumes 專用且不覆蓋 P2 資料 volume；部署、備份、rollback 會停止控制端與模型服務。備份包含業務資料與原檔，不包含模型訂閱登入憑證；還原到新 volume 後須重新進行專用登入。舊版 release 仍按舊服務集合運作。
 
 本批驗證：`make preflight`、`make check`、`make test-p1`、`make build-model` 與 `make test-model-boundary`。最後一項在無網路、唯讀實際容器中檢查 UID 10001 的模型 socket 可供控制端以唯讀掛載連線，並確認未登入模型容器不建立 socket。受控對外連線、專用 device-code 登入、真實模型呼叫及 P3 產生器屬後續批次；目前不可用功能須維持未就緒狀態。
+
+CI 的固定 Docker CLI 映像基於 Alpine 3.24，執行隔離測試時安裝固定版本 `python3=3.14.10-r1`；此工具只供 CI 腳本使用，不加入平台 runtime 映像。

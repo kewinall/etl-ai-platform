@@ -47,6 +47,7 @@ image-build:
     - docker build --pull=false -t "etl-ai-api:$CI_COMMIT_SHA" backend
     - docker build --pull=false -t "etl-ai-web:$CI_COMMIT_SHA" frontend
     - docker build --pull=false -f backend/Dockerfile.model -t "etl-ai-model:$CI_COMMIT_SHA" backend
+    - apk add --no-cache 'python3=3.14.10-r1'
     - python3 scripts/check_model_isolation.py
     - python3 scripts/test_model_socket_mount.py "etl-ai-model:$CI_COMMIT_SHA" "etl-ai-api:$CI_COMMIT_SHA"
     - docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "etl-ai-model:$CI_COMMIT_SHA" sh -c 'codex --version && python -c "import app.ai_model_service; import app.ai_gateway"'
