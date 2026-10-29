@@ -41,12 +41,13 @@ async function account(browser, origin, name, token) {
 
 async function review(page, jobName, stage) {
   await page.getByRole('button', { name: '審核中心', exact: true }).click()
+  await page.getByLabel('顯示狀態').selectOption('PENDING')
   const item = page.locator('article.review-card').filter({ has: page.getByRole('heading', { name: `${jobName} · S${stage}`, exact: true }) })
   await item.getByRole('button', { name: '查看送審規格與差異' }).click()
   await item.getByLabel('我已核對送審規格、固定證據及 TRIAL 環境').check()
   await item.getByRole('button', { name: '核准此修訂' }).focus()
   await page.keyboard.press('Enter')
-  await item.waitFor({ state: 'detached' })
+  await item.waitFor({ state: 'detached', timeout: 30000 })
 }
 
 async function runMultiUser({ browser, owner, origin, state }) {

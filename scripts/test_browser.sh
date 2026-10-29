@@ -60,6 +60,9 @@ done
 export ETL_AI_BROWSER_STATE="$state" ETL_AI_BROWSER_ORIGIN="$origin"
 export ETL_AI_BROWSER_API_CONTAINER="$run_id-api" ETL_AI_BROWSER_PARSER_CONTAINER="$run_id-parser"
 export NODE_PATH="${ETL_AI_NODE_MODULES:-/home/homeadmin/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules}"
-python3 scripts/browser_fixtures.py "$state"
-node scripts/browser_acceptance.cjs
+case "${ETL_AI_BROWSER_SCENARIO:-core}" in
+    capacity) node scripts/browser_capacity.cjs ;;
+    core) python3 scripts/browser_fixtures.py "$state"; node scripts/browser_acceptance.cjs ;;
+    *) echo 'unknown browser acceptance scenario' >&2; exit 2 ;;
+esac
 printf 'Browser evidence: %s\n' "$state"
