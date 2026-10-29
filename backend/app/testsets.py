@@ -1,3 +1,5 @@
+import csv
+import io
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
@@ -10,6 +12,41 @@ from app.design_evaluation import normalize
 from app.evaluation_runner import evaluator_digest
 from app.events import emit
 from app.testset_contract import ExpectedRows, TestPlan
+
+
+def import_expected_csv(design,content):
+    if len(content.encode('utf-8'))>1024*1024 or '\x00' in content:
+        raise DomainError(413,'ORACLE_IMPORT_SIZE','預期答案 CSV 上限為 1 MiB。')
+    fields=Design.model_validate(design['design']).target.fields
+    try:
+        reader=csv.reader(io.StringIO(content, newline=''),strict=True)
+        header=next(reader,None)
+        names=[f.name for f in fields]
+        if header is None or len(header)!=len(names) or len(set(header))!=len(header) or set(header)!=set(names):
+            raise DomainError(422,'ORACLE_IMPORT_COLUMNS','CSV 標題必須與目標欄位名稱完全一致。')
+        rows=[]
+        by_name={f.name:f for f in fields}
+        for index,cells in enumerate(reader,1):
+            if index>1000:
+                raise DomainError(413,'ORACLE_IMPORT_ROWS','單一預期答案檔最多 1000 列。')
+            if len(cells)!=len(header):
+                raise DomainError(422,'ORACLE_IMPORT_COLUMNS','CSV 資料列欄位數不一致。',row=index)
+            row={}
+            for name,value in zip(header,cells,strict=True):
+                if value=='\\N': row[name]=None
+                elif value=='\\E': row[name]=''
+                elif value.startswith('\\\\'): row[name]=value[1:]
+                elif by_name[name].type=='BOOLEAN':
+                    if value.lower() not in {'true','false'}:
+                        raise DomainError(422,'ORACLE_IMPORT_BOOLEAN','布林欄位須使用 true 或 false。',row=index,field=name)
+                    row[name]=value.lower()=='true'
+                else: row[name]=value
+            rows.append(row)
+    except (csv.Error,UnicodeError) as error:
+        raise DomainError(422,'ORACLE_IMPORT_CSV','CSV 格式無法解析。') from error
+    normalized=list(normalize(rows,fields,'import'))
+    return {'rows':normalized,'row_count':len(normalized),'digest':digest(normalized),
+            'design_revision_id':str(design['id']),'design_digest':design['design_digest']}
 
 
 def get(conn,project_id,job_id,revision_id):
@@ -74,13 +111,21 @@ def save(conn,actor,project_id,job_id,etag,payload):
             case.expected.rows=list(normalize(case.expected.rows,spec.target.fields,case.id))
     value=plan.model_dump()
     if len(canonical(value))>1024*1024: raise DomainError(413,'TESTSET_SIZE_LIMIT','正規化測試集超過 1 MiB。')
-    row=conn.execute('''INSERT INTO testset_revisions(id,project_id,job_id,design_revision_id,number,plan,digest,created_by)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-        (uuid4(),project_id,job_id,design['id'],job['testset_version']+1,Jsonb(value),digest(value),actor.id)).fetchone()
+    previous=get(conn,project_id,job_id,job['head_testset_id']) if job['head_testset_id'] else None
+    reason=(payload.get('change_reason') or '').strip()
+    if previous:
+        before={case['id']:case['expected'] for case in previous['plan']['cases']}
+        after={case['id']:case['expected'] for case in value['cases']}
+        if (before!=after or previous['design_revision_id']!=design['id']) and not reason:
+            raise DomainError(422,'ORACLE_CHANGE_REASON_REQUIRED','修改預期答案或設計基準時，請記錄原因。')
+    row=conn.execute('''INSERT INTO testset_revisions(id,project_id,job_id,design_revision_id,number,plan,digest,created_by,change_reason)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+        (uuid4(),project_id,job_id,design['id'],job['testset_version']+1,Jsonb(value),digest(value),actor.id,reason or None)).fetchone()
     conn.execute('UPDATE jobs SET testset_version=testset_version+1,head_testset_id=%s WHERE id=%s',(row['id'],job_id))
     invalidate(conn,project_id,job_id,design['requirement_revision_id'])
     emit(conn,actor.id,project_id,'testset_saved',row['id'],{'job_id':str(job_id),'number':row['number'],
-         'digest':row['digest'],'design_revision_id':str(design['id']),'semantic_restart_stage':4})
+         'digest':row['digest'],'design_revision_id':str(design['id']),
+         'change_reason':row['change_reason'],'semantic_restart_stage':4})
     return row,201
 
 

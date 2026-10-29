@@ -58,7 +58,8 @@ if mode=='seed':
         design=save_design(c,base,job,design_payload(c,base,job,revision.json()['id'],source_value=s))
         assert design.status_code==201
         route=base+f'/jobs/{job}/testset'
-        testset=save_testset(c,route,{'design_revision_id':design.json()['id'],'plan':plan(s['source_id'])})
+        testset=save_testset(c,route,{'design_revision_id':design.json()['id'],
+            'plan':plan(s['source_id']),'change_reason':'合成初始答案與復原核對'})
         assert testset.status_code==201,testset.text
         env=c.post(base+'/environments',json={'name':'Recovery trial','mode':'TRIAL'}).json()['id']
         assert c.put(base+f'/environments/{env}/grants/{uid}',json={'actions':['review']}).status_code==200
@@ -117,4 +118,7 @@ with connect() as conn:
     assert uploads.path(adopted,adopted['original_id'])==source_intakes.path(intake,intake['original_id'])
     assert uploads.path(adopted,adopted['original_id']).read_bytes()==b'file_first_id,amount\n003,30.75\n'
     intent_digest=conn.execute('SELECT intent_digest FROM design_intent_confirmations').fetchone()['intent_digest']
-print(json.dumps({'manifest':ops_contract.manifest(),'dataset_digest':ready['dataset_digest'],'intent_digest':intent_digest,'status':ready['status']},sort_keys=True))
+    change_reason=conn.execute('SELECT change_reason FROM testset_revisions').fetchone()['change_reason']
+    assert change_reason=='合成初始答案與復原核對'
+print(json.dumps({'manifest':ops_contract.manifest(),'dataset_digest':ready['dataset_digest'],
+                  'intent_digest':intent_digest,'change_reason':change_reason,'status':ready['status']},sort_keys=True))

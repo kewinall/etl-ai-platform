@@ -997,6 +997,35 @@
         "title": "ExpectedError",
         "type": "object"
       },
+      "ExpectedImport": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "maxLength": 1048576,
+            "title": "Content",
+            "type": "string"
+          },
+          "design_revision_id": {
+            "format": "uuid",
+            "title": "Design Revision Id",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[-\\w .]+\\.csv$",
+            "title": "Filename",
+            "type": "string"
+          }
+        },
+        "required": [
+          "design_revision_id",
+          "filename",
+          "content"
+        ],
+        "title": "ExpectedImport",
+        "type": "object"
+      },
       "ExpectedRows": {
         "additionalProperties": false,
         "properties": {
@@ -2065,6 +2094,18 @@
       "SaveTestset": {
         "additionalProperties": false,
         "properties": {
+          "change_reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Reason"
+          },
           "design_revision_id": {
             "format": "uuid",
             "title": "Design Revision Id",
@@ -2516,6 +2557,17 @@
       },
       "TestsetView": {
         "properties": {
+          "change_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Reason"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -9561,6 +9613,127 @@
           }
         },
         "summary": "Head",
+        "tags": [
+          "testset"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/jobs/{job_id}/testset/expected-import-preview": {
+      "post": {
+        "operationId": "expected_import_preview_api_projects__project_id__jobs__job_id__testset_expected_import_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpectedImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          }
+        },
+        "summary": "Expected Import Preview",
         "tags": [
           "testset"
         ]

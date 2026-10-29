@@ -7,7 +7,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from app import service, testsets
+from app import design_versions, service, testsets
 from app.access import Actor, authorize_data, current_actor
 from app.contracts import DomainError, canonical, digest
 from app.db import connect
@@ -21,6 +21,7 @@ class SaveTestset(BaseModel):
     model_config=ConfigDict(extra='forbid')
     design_revision_id: UUID
     plan: TestPlan
+    change_reason: str | None = Field(default=None,max_length=1000)
 
 
 class TestsetView(BaseModel):
@@ -33,6 +34,14 @@ class TestsetView(BaseModel):
     digest: str
     created_by: UUID
     created_at: datetime
+    change_reason: str | None = None
+
+
+class ExpectedImport(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    design_revision_id: UUID
+    filename: str = Field(min_length=1,max_length=200,pattern=r'^[-\w .]+\.csv$')
+    content: str = Field(max_length=1048576)
 
 
 class TestsetHead(BaseModel):
@@ -61,6 +70,17 @@ def save(project_id: UUID,job_id: UUID,data: SaveTestset,actor: Identity,
         {'operation':'save_testset','job_id':str(job_id),'if_match':if_match,**payload},
         lambda conn:testsets.save(conn,actor,project_id,job_id,if_match,payload),data=True)
     return JSONResponse(jsonable_encoder(value),status_code=status)
+
+
+@router.post('/expected-import-preview')
+def expected_import_preview(project_id: UUID,job_id: UUID,data: ExpectedImport,actor: Identity):
+    with connect() as conn:
+        authorize_data(conn,actor,project_id)
+        job=service.job(conn,project_id,job_id)
+        design=design_versions.get(conn,project_id,job_id,data.design_revision_id)
+        if job['head_design_id']!=design['id'] or design_versions.binding_status(conn,design):
+            raise DomainError(409,'TESTSET_DESIGN_CHANGED','設計或來源已改變，請重新匯入預期答案。')
+        return testsets.import_expected_csv(design,data.content)
 
 
 @router.get('/revisions',response_model=list[TestsetView])

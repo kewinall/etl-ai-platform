@@ -4,9 +4,9 @@ export type Row = Record<string, Cell>
 export type Expected = { kind: 'ROWS'; rows: Row[]; ordered: boolean } | { kind: 'ERROR'; code: string }
 export type TestCase = { id: string; purpose: string; requirement_ids: string[]; samples: Record<string, Row[]>; expected: Expected }
 export type TestPlan = { schema_version: 1; cases: TestCase[] }
-export type Testset = { id: string; number: number; design_revision_id: string; plan: TestPlan; digest: string }
-export type SaveTestset = { design_revision_id: string; plan: TestPlan }
-export type FixedDesign = { id: string; number: number; design: Design; static_preview: { nodes: { id: string; fields: Column[] }[] } }
+export type Testset = { id: string; number: number; design_revision_id: string; plan: TestPlan; digest: string; change_reason: string | null }
+export type SaveTestset = { design_revision_id: string; plan: TestPlan; change_reason?: string }
+export type FixedDesign = { id: string; number: number; design_digest: string; design: Design; static_preview: { nodes: { id: string; fields: Column[] }[] } }
 export type OracleContext = { fingerprint: string; blocking_reasons: string[]; confirmation: { id: string; fingerprint: string } | null; evaluation_status: string; latest_evaluation_id: string | null }
 export const dataErrors: [string, string][] = [
   ['INTEGER_INVALID', '整數格式錯誤'], ['INTEGER_OVERFLOW', '整數超出範圍'], ['DECIMAL_INVALID', '小數格式錯誤'], ['DECIMAL_OVERFLOW', '小數超出位數'],

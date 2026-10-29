@@ -89,7 +89,10 @@ def test_stale_answers_preserve_draft_and_invalidate_confirmation_context(review
     stale=save(c,route,data,key='stale'); assert stale.status_code==409
     assert stale.json()['error']['details']==save(c,route,data,key='stale').json()['error']['details']
     data['plan']['cases'][0]['expected']['rows'][0]['amount']='20.50'
-    assert save(c,route,data,1).status_code==201
+    assert save(c,route,data,1).json()['error']['code']=='ORACLE_CHANGE_REASON_REQUIRED'
+    data['change_reason']='人工修正金額預期答案'
+    changed=save(c,route,data,1); assert changed.status_code==201,changed.text
+    assert changed.json()['change_reason']=='人工修正金額預期答案'
     assert confirm(c,route,row,p['environment_id'],2).status_code==409
     assert save_design(c,base,job,d,1).status_code==201
     assert save(c,route,data,2).json()['error']['code']=='TESTSET_DESIGN_CHANGED'
@@ -109,6 +112,33 @@ def test_incomplete_coverage_can_save_but_cannot_confirm(review_project):
     assert save(c,route,data,1).status_code==422
     data['plan']['cases'][0]['expected']={'kind':'ERROR','code':'PREVIEW_TIME_LIMIT'}
     assert save(c,route,data,1).status_code==422
+
+
+def test_expected_csv_import_is_preview_only_and_preserves_exact_values(review_project):
+    a,c,uid,base,job,p=review_project
+    route,data,_=setup(c,base,job,p)
+    endpoint=route+'/expected-import-preview'
+    content='amount,id\n10.250,001\n'
+    response=c.post(endpoint,json={'design_revision_id':data['design_revision_id'],
+        'filename':'answers.csv','content':content})
+    assert response.status_code==200,response.text
+    parsed=response.json()
+    assert parsed['rows']==[{'id':'001','amount':'10.25'}]
+    assert parsed['row_count']==1 and parsed['design_revision_id']==data['design_revision_id']
+    assert c.get(route).json()['version']==0
+    for bad,code in [('wrong,id\n10,001\n','ORACLE_IMPORT_COLUMNS'),
+                     ('id,amount\n001,not-a-decimal\n','DECIMAL_INVALID')]:
+        result=c.post(endpoint,json={'design_revision_id':data['design_revision_id'],
+            'filename':'answers.csv','content':bad})
+        assert result.status_code==422 and result.json()['error']['code']==code
+    assert a.post(endpoint,json={'design_revision_id':data['design_revision_id'],
+        'filename':'answers.csv','content':content}).status_code==403
+    other=c.post(base+'/jobs',json={'name':'other-oracle-import'}).json()['id']
+    assert c.post(base+f'/jobs/{other}/testset/expected-import-preview',json={
+        'design_revision_id':data['design_revision_id'],'filename':'answers.csv','content':content}).status_code==404
+    assert c.put(base+f'/members/{uid}',json={'roles':['project_admin','editor','reviewer']}).status_code==200
+    assert c.post(endpoint,json={'design_revision_id':data['design_revision_id'],
+        'filename':'answers.csv','content':content}).json()['error']['code']=='SOURCE_DATA_ACCESS_DENIED'
 
 
 def test_formal_requires_distinct_person_and_environment_grant(review_project):
