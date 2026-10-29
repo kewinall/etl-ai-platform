@@ -4,6 +4,7 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const { execFileSync } = require('node:child_process')
+const { runMultiUser } = require('./browser_multiuser.cjs')
 
 ;(async () => {
   const state = process.env.ETL_AI_BROWSER_STATE
@@ -493,6 +494,7 @@ const { execFileSync } = require('node:child_process')
     await tests.getByRole('button', { name: '核對答案確認狀態', exact: true }).click()
     await tests.getByText('需求已變更', { exact: true }).waitFor()
     assert(await tests.getByRole('button', { name: '執行樣本評估', exact: true }).isDisabled(), 'stale context blocks evaluation')
+    await runMultiUser({ browser, owner: page, origin, state })
     assert.deepEqual(errors, [], 'browser runtime errors')
     fs.writeFileSync(path.join(state, 'result.json'), JSON.stringify({ status: 'PASS', type_suggestions_unapplied: true, type_suggestions_mobile: true, friendly_testset_editor: true, manual_oracle_confirmation: true, sample_evaluation_fail_then_pass: true, testset_conflict_buffer: true, testset_session_buffer: true, testset_stale_context_blocked: true, friendly_design_all_seven_operations: true, design_navigation_buffer: true, design_conflict_draft: true, s3_design_review_return_approve: true, viewport: [1280, 390], actual_api: true, chunk_resume_wrong_file_rejected: true, reload_resume: true, invalid_file_rejected: true, cancelled_upload: true, xlsx_real_parser: true, csv_parser_140000_rows: true, active_source_selection: true, original_download_bytes: true, friendly_requirements: true, typed_source_contract: true, source_conflict_buffer: true, activation: true, project_roles_environment: true, revision_evidence_trial_approval: true, todo_due: true, expired_session_buffer: true, keyboard_login_review_draft: true, two_page_conflict_buffer: true, browser_errors: errors }, null, 2))
     console.log('Browser core acceptance PASS')
