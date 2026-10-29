@@ -39,3 +39,5 @@
 `ai_model_service.py` 實作單一 Unix socket 接收者：只接受版本化、摘要吻合的合成輸入與固定模型；啟動前及每次呼叫前檢查專用 `CODEX_HOME` 的 ChatGPT 訂閱登入，拒絕 API key 模式與資料庫／API key 環境變數，socket 目錄須由服務 UID 擁有且不可供其他使用者讀寫。回應帶原輸入摘要與已回收的子程序狀態。`ai_gateway.py` 在控制端斷線時中止整個 Codex 子程序群、確認回收才清除暫存；無法確認時回傳不確定狀態，控制端保留佇列槽位。
 
 `backend/tests/test_ai_model_service.py`、`test_ai_transport.py` 與 `test_ai_gateway.py` 使用假 CLI 驗證訂閱／API key 拒絕、模型與摘要一致、無憑證環境、socket 存活及斷線中止。這批尚未建立可部署的專用映像、Compose 服務、正式登入資料或真實模型呼叫，P3-01 仍未通過。
+
+後續 `backend/tests/test_ai_queue.py` 的跨程序測試先在模型 socket 未就緒時啟動控制端，核對工作保持 `QUEUED`，再以新程序透過測試 socket 領取同一份不可變輸入、保存候選提案與用量。這證明 PostgreSQL 佇列跨控制端程序存活；測試 socket 回應仍是假模型收據，不能代替專用 ChatGPT 登入及真實合成提案驗收。

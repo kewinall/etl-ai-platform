@@ -1,5 +1,10 @@
 """P3 proposal queue never becomes a P1 synthetic worker command."""
+import json
 import os
+import socket
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
 
 import psycopg
@@ -8,7 +13,7 @@ from app import ai_proposals, ai_worker, queue
 from app.access import Actor
 from app.ai_gateway import Proposal, ProposalInput
 from app.ai_transport import TransportUncertain
-from app.contracts import DomainError
+from app.contracts import DomainError, canonical
 from app.db import connect
 from test_auth import admin, auth_env
 from test_queue import queue_project
@@ -198,3 +203,46 @@ def test_controller_keeps_unknown_transport_slot(queue_project):
     assert queue.claim('AI',uuid4(),'AI_PROPOSAL') is None
     with connect() as conn:
         assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()['status']=='UNKNOWN'
+
+
+def test_controller_restart_keeps_queued_proposal_until_model_socket_ready(queue_project,tmp_path):
+    row=enqueue(queue_project)
+    socket_path=tmp_path/'model.sock'
+    env={**os.environ,'ETL_AI_MODEL_SOCKET':str(socket_path)}
+    command=[sys.executable,'-m','app.ai_worker','--once']
+    before=subprocess.run(command,env=env,capture_output=True,text=True,timeout=10,check=False)
+    assert before.returncode==0,before.stderr
+    with connect() as conn:
+        assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()['status']=='QUEUED'
+
+    def serve(listener):
+        conn,_=listener.accept()
+        with conn:
+            body=bytearray()
+            while b'\n' not in body:
+                body.extend(conn.recv(65536))
+            request=json.loads(body.partition(b'\n')[0])
+            assert request['model']=='fixed-test-model'
+            assert request['input_digest']==row['input_digest']
+            assert request['input']['data_policy']=='SYNTHETIC'
+            receipt={'version':'p3-model-response-v1','status':'ok','reaped':True,
+                     'input_digest':row['input_digest'],
+                     'proposal':candidate().model_dump(mode='json'),
+                     'usage':{'input_tokens':3,'output_tokens':2}}
+            conn.sendall(canonical(receipt)+b'\n')
+
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+        listener.bind(str(socket_path))
+        listener.listen(1)
+        listener.settimeout(10)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            response=pool.submit(serve,listener)
+            restarted=subprocess.run(command,env=env,capture_output=True,text=True,
+                                     timeout=10,check=False)
+            response.result(timeout=10)
+    assert restarted.returncode==0,restarted.stderr
+    with connect() as conn:
+        assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()['status']=='SUCCEEDED'
+        receipt=conn.execute('SELECT input_digest,usage FROM ai_proposal_results WHERE task_id=%s',(row['id'],)).fetchone()
+        assert receipt['input_digest']==row['input_digest']
+        assert receipt['usage']=={'input_tokens':3,'output_tokens':2}
