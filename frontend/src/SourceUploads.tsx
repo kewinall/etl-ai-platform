@@ -60,6 +60,7 @@ export function SourceUploads({ base, jobId, sources, canUpload, editable, activ
         const value = await api<Validation>(base + '/uploads/' + id + '/validation')
         if (cancelled) return
         setValidation(value)
+        if (!['UPLOADING', 'QUEUED', 'PARSING'].includes(value.status)) setProgress('')
         setCurrent(old => old?.id === id ? { ...old, status: value.status } : old)
         setHistory(old => old.map(u => u.id === id ? { ...u, status: value.status } : u))
       } catch (error) { if (!cancelled) a.setError(error) }

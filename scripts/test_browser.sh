@@ -59,5 +59,6 @@ until python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.argv[1]+
 done
 export ETL_AI_BROWSER_STATE="$state" ETL_AI_BROWSER_ORIGIN="$origin"
 export NODE_PATH="${ETL_AI_NODE_MODULES:-/home/homeadmin/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules}"
+python3 scripts/browser_fixtures.py "$state"
 node scripts/browser_acceptance.cjs
 printf 'Browser evidence: %s\n' "$state"
