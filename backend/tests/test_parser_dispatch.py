@@ -1,0 +1,104 @@
+import os
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import psycopg
+import pytest
+from app import ops_contract, parser_dispatch
+from app.contracts import DomainError
+from app.db import connect
+from app.parse_worker import run_once
+from test_auth import admin, auth_env
+from test_reviews import review_project
+from test_source_contracts import CONTRACT
+from test_uploads import RAW, put, source, start
+
+__all__=['admin','auth_env','review_project']
+pytestmark=pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),reason='PostgreSQL required')
+
+
+def sealed(c,base,job,raw=RAW):
+    s=source(c,base,job)
+    u=start(c,base,s,raw)
+    route=base+'/uploads/'+u['id']
+    assert put(c,route+'/chunks/0',content=raw).status_code==200
+    assert c.post(route+'/finalize',json={}).status_code==200
+    return s,u,route
+
+
+def test_real_worker_receipt_permissions_and_immutability(review_project,tmp_path):
+    a,c,uid,base,job,_=review_project
+    _,u,route=sealed(c,base,job)
+    assert run_once(uuid4(),tmp_path)
+    r=c.get(route+'/validation')
+    assert r.status_code==200,r.text
+    data=r.json()
+    assert data['status']=='VALID',data
+    assert data['receipt']['result']['result']['row_count']==1
+    assert 'lease_token' not in data['attempt']
+    assert not run_once(uuid4(),tmp_path)
+    assert a.get(route+'/validation').status_code==403
+    with pytest.raises(psycopg.errors.CheckViolation),connect() as conn:
+        conn.execute('UPDATE source_validations SET valid=false WHERE upload_id=%s',(u['id'],))
+    assert c.put(base+f'/members/{uid}',json={'roles':[]}).status_code==200
+    assert c.get(route+'/validation').status_code==403
+
+
+def test_single_claim_expiry_retains_slot_and_rejects_old_worker(review_project):
+    _,c,_,base,job,_=review_project
+    _,_,route=sealed(c,base,job)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(parser_dispatch.claim,[uuid4(),uuid4()]))
+    assert sum(r is not None for r in results)==1
+    attempt=next(r for r in results if r)['attempt']
+    assert parser_dispatch.heartbeat(attempt)
+    with connect() as conn:
+        conn.execute("UPDATE parser_attempts SET heartbeat_at=clock_timestamp()-interval '61 seconds'")
+    assert parser_dispatch.claim(uuid4()) is None
+    assert not parser_dispatch.heartbeat(attempt)
+    with pytest.raises(DomainError) as caught:
+        parser_dispatch.finish(attempt,{'valid':False,'code':'CSV_INVALID'})
+    assert caught.value.code=='PARSER_STALE_LEASE'
+    assert c.get(route+'/validation').json()['status']=='UNKNOWN'
+    assert ops_contract.pause()['active_or_unknown']==1
+    with pytest.raises(RuntimeError,match='parser'):
+        ops_contract.resume()
+
+
+def test_pause_atomic_finish_and_bound_result(review_project,monkeypatch):
+    _,c,_,base,job,_=review_project
+    _,_,route=sealed(c,base,job)
+    ops_contract.pause()
+    assert parser_dispatch.claim(uuid4()) is None
+    ops_contract.resume()
+    attempt=parser_dispatch.claim(uuid4())['attempt']
+    with pytest.raises(DomainError) as caught:
+        parser_dispatch.finish(attempt,{'valid':True,'result':{'digest':'0'*64,'bytes':len(RAW),'row_count':1}})
+    assert caught.value.code=='PARSER_RESULT_UNBOUND'
+    def fail(*args,**kwargs):
+        raise RuntimeError('injected outbox failure')
+    with monkeypatch.context() as patch:
+        patch.setattr(parser_dispatch,'emit',fail)
+        with pytest.raises(RuntimeError):
+            parser_dispatch.finish(attempt,{'valid':False,'code':'CSV_INVALID'})
+    assert c.get(route+'/validation').json()['receipt'] is None
+    assert c.get(route).json()['status']=='PARSING'
+    assert parser_dispatch.finish(attempt,{'valid':False,'code':'CSV_INVALID'})['status']=='INVALID'
+
+
+def test_contract_change_during_parse_invalidates_receipt(review_project):
+    _,c,_,base,job,_=review_project
+    s,_,route=sealed(c,base,job)
+    attempt=parser_dispatch.claim(uuid4())['attempt']
+    assert c.post(base+f'/sources/{s["source_id"]}/revisions',json={**CONTRACT,'description':'changed'},headers={'If-Match':'"1"'}).status_code==201
+    assert parser_dispatch.finish(attempt,{'valid':True,'result':{}})['status']=='INVALID'
+    assert c.get(route+'/validation').json()['receipt']['result']['code']=='SOURCE_CONTRACT_CHANGED'
+
+
+def test_infrastructure_failure_is_unknown_not_data_failure(review_project):
+    _,c,_,base,job,_=review_project
+    _,_,route=sealed(c,base,job)
+    attempt=parser_dispatch.claim(uuid4())['attempt']
+    assert parser_dispatch.finish(attempt,{'valid':False,'code':'PARSER_ISOLATION_UNAVAILABLE'})['status']=='UNKNOWN'
+    assert c.get(route+'/validation').json()['receipt'] is None
+    assert parser_dispatch.claim(uuid4()) is None

@@ -16,6 +16,7 @@ from app.auth_api import router as auth_router
 from app.contracts import DomainError, domain_error
 from app.db import connect
 from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, RevisionView
+from app.parser_api import router as parser_router
 from app.queue_api import router as queue_router
 from app.review_api import router as review_router
 from app.revision_api import router as revision_router
@@ -34,6 +35,7 @@ app.include_router(review_router)
 app.include_router(todo_router)
 app.include_router(source_router)
 app.include_router(upload_router)
+app.include_router(parser_router)
 Identity = Annotated[Actor, Depends(current_actor)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key")]
 

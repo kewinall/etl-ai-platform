@@ -70,6 +70,7 @@ def pause():
         conn.execute('SELECT 1 FROM queue_control FOR UPDATE')
         conn.execute('UPDATE queue_control SET paused=true')
         active = conn.execute("SELECT count(*) n FROM queue_tasks WHERE status IN ('RUNNING','UNKNOWN')").fetchone()['n']
+        active += conn.execute("SELECT count(*) n FROM parser_attempts WHERE status IN ('RUNNING','UNKNOWN')").fetchone()['n']
     return {'paused':True,'active_or_unknown':active}
 
 
@@ -78,6 +79,8 @@ def resume():
         conn.execute('SELECT 1 FROM queue_control FOR UPDATE')
         if conn.execute("SELECT 1 FROM queue_tasks WHERE status IN ('RUNNING','UNKNOWN')").fetchone():
             raise RuntimeError('active or unknown work requires reconciliation')
+        if conn.execute("SELECT 1 FROM parser_attempts WHERE status IN ('RUNNING','UNKNOWN')").fetchone():
+            raise RuntimeError('active or unknown parser requires reconciliation')
         conn.execute('UPDATE queue_control SET paused=false')
     return {'paused':False,'automatic_replay':False}
 
