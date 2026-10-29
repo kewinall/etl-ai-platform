@@ -30,6 +30,13 @@ def test_parser_service_selection_preserves_old_release_and_stops_all_writers():
     assert ops.platform_services(new)==['db','api','outbox','parser','web']
 
 
+def test_model_services_join_maintenance_barrier_without_changing_old_releases():
+    record={'release':{'config':{'services':dict.fromkeys(
+        ['db','api','outbox','parser','ai-model','ai-controller','web'])}}}
+    assert ops.platform_services(record)==['db','api','outbox','parser','ai-model','ai-controller','web']
+    assert ops.writer_services(record)==['api','outbox','parser','ai-model','ai-controller']
+
+
 def test_new_parser_volume_is_separate_and_old_recovery_keeps_data(tmp_path,monkeypatch):
     monkeypatch.setattr(ops,'STATE',tmp_path)
     created=[]
@@ -48,6 +55,24 @@ def test_new_parser_volume_is_separate_and_old_recovery_keeps_data(tmp_path,monk
     assert len(created)==1  # No deletion or replacement of retained scratch/data.
 
 
+def test_model_volumes_are_private_and_removed_only_from_older_release_record(tmp_path,monkeypatch):
+    monkeypatch.setattr(ops,'STATE',tmp_path)
+    created=[]
+    monkeypatch.setattr(ops,'create_volume',created.append)
+    monkeypatch.setattr(ops,'check_volume',lambda _:None)
+    config={'services':{'ai-model':{},'ai-controller':{}},
+            'volumes':{key:{} for key in ['pgdata','artifacts','parser_scratch','model_auth','model_socket']},
+            'secrets':{}}
+    original={'pgdata':'original-db','artifacts':'original-files','parser_scratch':'original-scratch'}
+    record=ops.make_record({'config':config},original,tmp_path/'secrets')
+    assert set(record['volumes'])==set(config['volumes'])
+    assert len(created)==2 and all('model_' in name for name in created)
+    old={'config':{**config,'volumes':{key:{} for key in ['pgdata','artifacts','parser_scratch']}}}
+    restored=ops.make_record(old,record['volumes'],tmp_path/'secrets')
+    assert restored['volumes']==original
+    assert len(created)==2
+
+
 def test_release_requires_success_full_sha_and_fixed_images(monkeypatch):
     release = {'commit':'a'*40,'project_id':2,'ci_status':'success','images':{k:'sha256:'+'b'*64 for k in ['api','web','db']}}
     monkeypatch.setattr(ops,'image_id',lambda value:value)
@@ -56,6 +81,10 @@ def test_release_requires_success_full_sha_and_fixed_images(monkeypatch):
                 {**release,'images':{'api':'latest','web':'latest','db':'latest'}}]:
         with pytest.raises(RuntimeError):
             ops.validate_release(bad)
+    with_model={**release,'config':{'services':{'ai-model':{},'ai-controller':{}}}}
+    with pytest.raises(RuntimeError,match='incomplete'):
+        ops.validate_release(with_model)
+    ops.validate_release({**with_model,'images':{**release['images'],'model':'sha256:'+'c'*64}})
 
 
 def test_private_state_atomic_and_no_secret_in_json(tmp_path):

@@ -182,6 +182,15 @@ def main():
     home=Path(os.environ.get('CODEX_HOME','/var/lib/etl-ai-model/codex-home'))
     root=Path(os.environ.get('ETL_AI_MODEL_WORK','/var/lib/etl-ai-model/work'))
     model=os.environ.get('ETL_AI_MODEL','')
+    if os.environ.get('ETL_AI_WAIT_FOR_LOGIN')=='1':
+        if not re.fullmatch(r'[A-Za-z0-9._-]{1,80}',model):
+            raise RuntimeError('fixed model is required')
+        if not private_paths(home,root):
+            raise RuntimeError('private dedicated model directories required')
+        while not chatgpt_login('codex',home,root):
+            # Keep the container observable without creating a socket or
+            # accepting work before its dedicated subscription login exists.
+            time.sleep(5)
     serve(path,model=model,codex_home=home,work_root=root)
 
 

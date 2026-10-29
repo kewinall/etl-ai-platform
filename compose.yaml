@@ -91,6 +91,53 @@ services:
     read_only: true
     tmpfs: ["/tmp:rw,nosuid,nodev,size=32m"]
 
+  ai-controller:
+    image: etl-ai-api:${ETL_AI_IMAGE_TAG:-local}
+    command: ["python", "-m", "app.ai_worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ETL_AI_DATABASE_HOST: db
+      ETL_AI_DATABASE_PASSWORD_FILE: /run/secrets/db_password
+      ETL_AI_MODEL_SOCKET: /run/etl-ai-model/model.sock
+    secrets: [db_password]
+    volumes:
+      - model_socket:/run/etl-ai-model:ro
+    networks: [internal, model_link]
+    restart: unless-stopped
+    mem_limit: 512m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=32m"]
+
+  ai-model:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.model
+    image: etl-ai-model:${ETL_AI_IMAGE_TAG:-local}
+    environment:
+      CODEX_HOME: /var/lib/etl-ai-model/codex-home
+      ETL_AI_MODEL_WORK: /var/lib/etl-ai-model/work
+      ETL_AI_MODEL_SOCKET: /run/etl-ai-model/model.sock
+      ETL_AI_MODEL: gpt-6.1-sol
+      ETL_AI_WAIT_FOR_LOGIN: "1"
+    volumes:
+      - model_auth:/var/lib/etl-ai-model/codex-home
+      - model_socket:/run/etl-ai-model
+    networks: [model_link]
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=32m
+      - /var/lib/etl-ai-model/work:rw,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001
+
   web:
     build:
       context: ./frontend
@@ -118,8 +165,12 @@ volumes:
   pgdata:
   artifacts:
   parser_scratch:
+  model_auth:
+  model_socket:
 
 networks:
   internal:
     internal: true
   edge:
+  model_link:
+    internal: true
