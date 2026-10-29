@@ -21,3 +21,9 @@
 `021_ai_proposals.sql` 讓 `AI_PROPOSAL` 與既有 `CONTROLLED_TEST` 共用 AI 全平台單一執行槽，另存不可變的合成輸入快照、摘要與固定模型名稱。入列前逐次檢查專案管理資格、TRIAL 環境、目前 revision 與摘要；領取時重新檢查資格與版本。P1 受控測試 worker 只能領取 `CONTROLLED_TEST`，也不能把 AI 提案標為受控測試成功。失聯工作維持 `UNKNOWN` 並保留槽位，等待人工核對。這批沒有公開入列路由，也沒有消費 `AI_PROPOSAL` 的執行服務。
 
 驗證：`backend/tests/test_ai_queue.py` 在 PostgreSQL 檢查快照不可變、用途隔離、失聯 fencing、舊版與非合成輸入拒絕；完整 `make test-p1` 同時驗證既有佇列和獨立還原。
+
+## 候選結果批次
+
+`022_ai_proposal_results.sql` 以不可變嘗試紀錄綁定每次 claim 的 task、epoch、worker、輸入摘要和模型，再以不可變候選結果或失敗紀錄保存終態。模型回應須符合 `Proposal` 結構與容量限制；完成交易再次核對 lease、提交者權限、TRIAL 環境和目前需求版本，結果與工作終態及事件同時提交。版本或資格已變更時，工作標為取消且不保存候選結果。重複／過期回報被 fencing 拒絕；程序停止未確認的錯誤不能標為失敗並釋放全平台 AI 槽位。
+
+這批仍沒有模型服務容器、登入、公開提案 API 或實際 Codex 呼叫；`ai_proposal_results` 僅代表候選提案建立成功，不代表審核、核准或 ETL 執行。`backend/tests/test_ai_queue.py` 驗證錯誤 token、重複回報、資料庫不可變、版本變更、受控失敗與失聯槽位。

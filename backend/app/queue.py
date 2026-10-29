@@ -102,6 +102,10 @@ def claim(kind, worker_id, purpose='CONTROLLED_TEST'):
             try:
                 if purpose == 'AI_PROPOSAL':
                     authorize(conn,Actor(row['created_by']),row['project_id'],roles={'project_admin'})
+                    environment = conn.execute('SELECT mode FROM environments WHERE project_id=%s AND id=%s',
+                                               (row['project_id'],row['environment_id'])).fetchone()
+                    if not environment or environment['mode'] != 'TRIAL':
+                        raise DomainError(409,'AI_TRIAL_ONLY','AI 提案目前僅供隔離試用環境。')
                 else:
                     authorize_environment(conn,Actor(row['created_by']),row['project_id'],row['environment_id'],'execute')
                 current = job(conn,row['project_id'],row['job_id'],lock=True)
@@ -117,8 +121,22 @@ def claim(kind, worker_id, purpose='CONTROLLED_TEST'):
                 (worker_id,token_digest(raw),row['id'])).fetchone()
             sequence = conn.execute('UPDATE queue_control SET dispatch_sequence=dispatch_sequence+1 RETURNING dispatch_sequence').fetchone()['dispatch_sequence']
             conn.execute('UPDATE project_queue_limits SET last_dispatch=%s WHERE project_id=%s',(sequence,row['project_id']))
+            proposal_input = None
+            if purpose == 'AI_PROPOSAL':
+                proposal_input = conn.execute('SELECT * FROM ai_proposal_inputs WHERE task_id=%s',
+                                              (row['id'],)).fetchone()
+                if not proposal_input or digest(proposal_input['snapshot']) != proposal_input['input_digest']:
+                    raise RuntimeError('AI proposal input fingerprint mismatch')
+                conn.execute('''INSERT INTO ai_proposal_attempts(task_id,epoch,worker_id,input_digest,model)
+                    VALUES (%s,%s,%s,%s,%s)''',
+                    (row['id'],claimed['epoch'],worker_id,proposal_input['input_digest'],proposal_input['model']))
             emit(conn,row['created_by'],row['project_id'],'queue_started',row['id'],{'epoch':claimed['epoch'],'kind':kind})
-            return {**public_task(claimed),'worker_id':worker_id,'lease_token':raw}
+            result = {**public_task(claimed),'worker_id':worker_id,'lease_token':raw}
+            if proposal_input:
+                result['proposal_input'] = proposal_input['snapshot']
+                result['input_digest'] = proposal_input['input_digest']
+                result['model'] = proposal_input['model']
+            return result
     return None
 
 

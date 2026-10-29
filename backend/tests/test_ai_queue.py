@@ -4,9 +4,9 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from app import queue
+from app import ai_proposals, queue
 from app.access import Actor
-from app.ai_gateway import ProposalInput
+from app.ai_gateway import Proposal, ProposalInput
 from app.contracts import DomainError
 from app.db import connect
 from test_auth import admin, auth_env
@@ -23,6 +23,14 @@ def proposal(revision_digest):
                          requirements_text='合成資料：依 region 分組計數。',
                          sources=[{'name':'synthetic_customers','fields':[
                              {'name':'region','type':'STRING'}]}])
+
+
+def candidate():
+    return Proposal(version='p3-proposal-v1',summary='依 region 聚合合成資料。',
+                    ambiguities=[],questions=[],proposed_rules=[{
+                        'operation':'AGGREGATE','description':'各區域計數',
+                        'evidence_refs':['requirements_text','synthetic_customers.region']}],
+                    unsupported=[],evidence_refs=['requirements_text'])
 
 
 def enqueue(queue_project, *, mutate=None):
@@ -51,6 +59,11 @@ def test_ai_proposal_is_immutable_and_test_worker_cannot_claim_or_finish(queue_p
     assert queue.claim('AI',uuid4()) is None
     claimed=queue.claim('AI',uuid4(),'AI_PROPOSAL')
     assert claimed['id']==row['id']
+    assert claimed['proposal_input']['data_policy']=='SYNTHETIC'
+    assert claimed['input_digest']==row['input_digest']
+    with connect() as conn:
+        attempt=conn.execute('SELECT * FROM ai_proposal_attempts WHERE task_id=%s',(row['id'],)).fetchone()
+        assert attempt['epoch']==claimed['epoch'] and attempt['model']=='fixed-test-model'
     with pytest.raises(DomainError,match='不能完成 AI 提案'):
         queue.worker_update(claimed['id'],claimed['worker_id'],claimed['epoch'],claimed['lease_token'],finish=True)
     with connect() as conn:
@@ -71,3 +84,65 @@ def test_ai_proposal_rejects_changed_revision_and_non_synthetic_input(queue_proj
         enqueue(queue_project,mutate={'data_policy':'REAL'})
     with connect() as conn:
         assert conn.execute("SELECT count(*) n FROM queue_tasks WHERE purpose='AI_PROPOSAL'").fetchone()['n']==0
+
+
+def test_candidate_result_is_fenced_and_immutable(queue_project):
+    row=enqueue(queue_project)
+    claimed=queue.claim('AI',uuid4(),'AI_PROPOSAL')
+    with pytest.raises(DomainError,match='lease'):
+        ai_proposals.finish(claimed['id'],claimed['worker_id'],claimed['epoch'],'wrong',candidate())
+    result=ai_proposals.finish(claimed['id'],claimed['worker_id'],claimed['epoch'],
+                               claimed['lease_token'],candidate(),usage={'input_tokens':12,'output_tokens':7})
+    assert result['status']=='SUCCEEDED' and result['approval'] is False and result['execution'] is False
+    with connect() as conn:
+        stored=conn.execute('SELECT * FROM ai_proposal_results WHERE task_id=%s',(row['id'],)).fetchone()
+        assert stored['proposal_digest']==result['proposal_digest']
+        assert stored['input_digest']==row['input_digest']
+        assert stored['usage']['input_tokens']==12
+    with pytest.raises(psycopg.errors.CheckViolation), connect() as conn:
+        conn.execute('UPDATE ai_proposal_results SET usage=NULL WHERE task_id=%s',(row['id'],))
+    with pytest.raises(DomainError,match='失聯或 lease'):
+        ai_proposals.finish(claimed['id'],claimed['worker_id'],claimed['epoch'],
+                            claimed['lease_token'],candidate())
+
+
+def test_changed_revision_cancels_candidate_without_result(queue_project):
+    _,client,_,base,payload=queue_project
+    row=enqueue(queue_project)
+    claimed=queue.claim('AI',uuid4(),'AI_PROPOSAL')
+    changed=client.post(base+f"/jobs/{payload['job_id']}/revisions",headers={'If-Match':'"1"'},
+                        json={'spec':{'source':'synthetic-changed'}})
+    assert changed.status_code==201,changed.text
+    with pytest.raises(DomainError,match='提案未保存'):
+        ai_proposals.finish(claimed['id'],claimed['worker_id'],claimed['epoch'],
+                            claimed['lease_token'],candidate())
+    with connect() as conn:
+        task=conn.execute('SELECT status,reconciliation FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()
+        assert task=={'status':'CANCELLED','reconciliation':'STALE_REVISION'}
+        assert not conn.execute('SELECT 1 FROM ai_proposal_results WHERE task_id=%s',(row['id'],)).fetchone()
+
+
+def test_confirmed_failure_releases_slot_but_unknown_never_does(queue_project):
+    row=enqueue(queue_project)
+    claimed=queue.claim('AI',uuid4(),'AI_PROPOSAL')
+    with pytest.raises(DomainError,match='停止狀態未確認'):
+        ai_proposals.fail(claimed['id'],claimed['worker_id'],claimed['epoch'],
+                          claimed['lease_token'],'MODEL_PROCESS_UNKNOWN')
+    with connect() as conn:
+        assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()['status']=='RUNNING'
+    ai_proposals.fail(claimed['id'],claimed['worker_id'],claimed['epoch'],
+                      claimed['lease_token'],'MODEL_INVOCATION_FAILED')
+    with connect() as conn:
+        assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(row['id'],)).fetchone()['status']=='FAILED'
+        assert conn.execute('SELECT code FROM ai_proposal_failures WHERE task_id=%s',(row['id'],)).fetchone()['code']=='MODEL_INVOCATION_FAILED'
+    newer=enqueue(queue_project)
+    active=queue.claim('AI',uuid4(),'AI_PROPOSAL')
+    assert active['id']==newer['id']
+    with connect() as conn:
+        conn.execute("UPDATE queue_tasks SET heartbeat_at=now()-interval '61 seconds' WHERE id=%s",(newer['id'],))
+    with pytest.raises(DomainError,match='失聯或 lease'):
+        ai_proposals.finish(active['id'],active['worker_id'],active['epoch'],
+                            active['lease_token'],candidate())
+    assert queue.claim('AI',uuid4(),'AI_PROPOSAL') is None
+    with connect() as conn:
+        assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(newer['id'],)).fetchone()['status']=='UNKNOWN'
