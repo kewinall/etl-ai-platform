@@ -180,3 +180,69 @@ def typed_sort_scenario(order):
                          'requirement_ids': ['R1'], 'order': order})
     raw['output'] = 'sorted'
     return raw, contracts
+
+
+def cast_matrix_scenario(rounding='HALF_UP', string_datetime_zone='Asia/Taipei', required=False):
+    """Every meaningful P2 CAST source/target type pair in one fixed design."""
+    source_id, revision_id = str(uuid4()), str(uuid4())
+    pairs = [
+        ('STRING', 'STRING'), ('STRING', 'INT64'), ('STRING', 'DECIMAL'),
+        ('STRING', 'BOOLEAN'), ('STRING', 'DATE'), ('STRING', 'DATETIME'),
+        ('INT64', 'STRING'), ('INT64', 'INT64'), ('INT64', 'DECIMAL'),
+        ('DECIMAL', 'STRING'), ('DECIMAL', 'INT64'), ('DECIMAL', 'DECIMAL'),
+        ('BOOLEAN', 'STRING'), ('BOOLEAN', 'BOOLEAN'),
+        ('DATE', 'STRING'), ('DATE', 'DATE'), ('DATE', 'DATETIME'),
+        ('DATETIME', 'STRING'), ('DATETIME', 'DATE'), ('DATETIME', 'DATETIME'),
+    ]
+    fields = [{'name': 'row_id', 'type': 'STRING', 'nullable': False}]
+    conversions = []
+    for source_type, target_type in pairs:
+        name = f'{source_type.lower()}_to_{target_type.lower()}'
+        source = {'name': name, 'type': source_type}
+        if source_type == 'DECIMAL':
+            source.update(precision=22 if target_type == 'INT64' else 6, scale=2)
+        if source_type == 'DATE':
+            source['format'] = 'YYYY-MM-DD'
+        if source_type == 'DATETIME':
+            source.update(format='ISO8601', timezone='America/New_York')
+        fields.append(source)
+        target = {'name': name, 'type': target_type}
+        if target_type == 'STRING' and source_type == 'STRING':
+            target.update(length=3, byte_length=3)
+        if target_type == 'DECIMAL':
+            if source_type == 'STRING':
+                target.update(precision=38, scale=2)
+            elif source_type == 'INT64':
+                target.update(precision=5, scale=2)
+            else:
+                target.update(precision=6, scale=1)
+        if target_type == 'DATE':
+            target['format'] = 'YYYY-MM-DD'
+        if target_type == 'DATETIME':
+            target.update(format='ISO8601',
+                          timezone=string_datetime_zone if source_type == 'STRING' else 'Asia/Taipei')
+        if required and name == 'string_to_boolean':
+            target['nullable'] = False
+        conversion = {'field': target}
+        if source_type == 'DECIMAL' and target_type == 'DECIMAL':
+            conversion['rounding'] = rounding
+        conversions.append(conversion)
+    contract = {'name': 'synthetic_cast_matrix', 'data_nature': 'synthetic',
+                'format': 'CSV', 'fields': fields}
+    design = {
+        'requirements': [{'id': 'R1', 'text': '驗證完整 CAST 矩陣',
+                          'acceptance': '六型別 20 組、精度、時區與拒絕條件'}],
+        'sources': [{'id': 'typed', 'source_id': source_id,
+                     'contract_revision_id': revision_id}],
+        'rules': [{'id': 'selected', 'op': 'SELECT', 'input': 'typed',
+                   'requirement_ids': ['R1'],
+                   'columns': [{'source': field['name'], 'target': field['name']}
+                               for field in fields]},
+                  {'id': 'casted', 'op': 'CAST', 'input': 'selected',
+                   'requirement_ids': ['R1'], 'conversions': conversions}],
+        'output': 'casted',
+        'target': {'connection_ref': 'trial', 'schema_name': 'synthetic',
+                   'table_name': 'cast_matrix_probe',
+                   'fields': [fields[0]] + [item['field'] for item in conversions]},
+    }
+    return design, {source_id: {'revision_id': revision_id, 'contract': contract}}
