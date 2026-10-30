@@ -85,6 +85,14 @@ def validate_unbound_append(hpl: bytes, manifest: dict, plan: dict) -> dict:
     for source, target in edges:
         outgoing[source].append(target)
         incoming[target].append(source)
+    for name, item in by_name.items():
+        if item.findtext('type') == 'MergeJoin':
+            parents = {item.findtext('transform1'), item.findtext('transform2')}
+            if (None in parents or len(parents) != 2
+                    or parents != set(incoming[name])
+                    or item.findtext('join_type') != 'LEFT OUTER'):
+                _fail('HOP_CANDIDATE_REFERENCE', 'LEFT JOIN 內部來源引用不符。',
+                      node=name, parents=sorted(str(value) for value in parents))
     if outgoing[sinks[0]] or any(not incoming[name] and item.findtext('type')
                                 not in {'CSVInput', 'ExcelInput'}
                                 for name, item in by_name.items()):
