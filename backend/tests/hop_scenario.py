@@ -172,3 +172,11 @@ def typed_filter_scenario(predicates, fmt='CSV'):
                          'requirement_ids': ['R1'], 'predicates': predicates})
     raw['output'] = 'filtered'
     return raw, contracts
+
+
+def typed_sort_scenario(order):
+    raw, contracts = typed_source_scenario(timezone='America/New_York')
+    raw['rules'].append({'id': 'sorted', 'op': 'SORT', 'input': 'selected',
+                         'requirement_ids': ['R1'], 'order': order})
+    raw['output'] = 'sorted'
+    return raw, contracts
