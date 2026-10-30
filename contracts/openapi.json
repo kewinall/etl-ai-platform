@@ -3401,6 +3401,10 @@
             "title": "Failed",
             "type": "integer"
           },
+          "paused_auth_or_quota": {
+            "title": "Paused Auth Or Quota",
+            "type": "integer"
+          },
           "reported_usage": {
             "title": "Reported Usage",
             "type": "integer"
@@ -3440,6 +3444,7 @@
           "requests",
           "succeeded",
           "failed",
+          "paused_auth_or_quota",
           "unknown",
           "reported_usage",
           "unreported_usage",

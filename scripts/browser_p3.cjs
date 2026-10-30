@@ -104,6 +104,7 @@ assert row and str(row['id'])==sys.argv[1]
 ai_proposals.fail(row['id'],row['worker_id'],row['epoch'],row['lease_token'],'MODEL_AUTH_REQUIRED')`
     execFileSync('docker', ['exec', process.env.ETL_AI_BROWSER_API_CONTAINER, 'python', '-c', fail, failedTask.id])
     await panel.getByRole('button', { name: '更新提案狀態' }).click()
+    await panel.getByText('等待登入或配額恢復', { exact: true }).waitFor()
     await panel.getByText('模型登入需要重新完成').waitFor()
     await panel.getByText('未回報 1 件').waitFor()
     await panel.locator('article').first().getByRole('button', { name: '查看候選內容' }).click()

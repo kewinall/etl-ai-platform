@@ -171,8 +171,22 @@ async function runMultiUser({ browser, owner, origin, state }) {
     await reviewer.getByRole('button', { name: '作業與修訂', exact: true }).click()
     await reviewer.getByRole('button', { name: jobName }).click()
     const answers = reviewer.getByRole('region', { name: '測試集編輯' })
-    await answers.locator('summary').filter({ hasText: '測試集與預期答案' }).click()
-    await answers.getByLabel('我已逐項核對目前環境的樣本與預期答案').check()
+    const testsetDetails = answers.locator('details').first()
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (await testsetDetails.getAttribute('open') === null) await testsetDetails.locator('summary').first().click()
+        try {
+          await answers.getByLabel('我已逐項核對目前環境的樣本與預期答案').check({ timeout: 4000 })
+          break
+        } catch (error) {
+          if (attempt === 2) throw error
+        }
+      }
+    } catch (error) {
+      fs.writeFileSync(path.join(state, 'multiuser-oracle-debug.txt'),
+        (await reviewer.locator('body').innerText()).slice(0, 12000))
+      throw error
+    }
     await answers.getByRole('button', { name: '確認預期答案', exact: true }).click()
     await answers.getByText('此環境的預期答案已人工確認。').waitFor()
     await answers.getByRole('button', { name: '執行樣本評估' }).click()

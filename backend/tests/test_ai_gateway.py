@@ -102,6 +102,22 @@ print(json.dumps({'type':'turn.completed'}))
     assert list(work.iterdir())==[]
 
 
+def test_structured_quota_or_auth_failure_pauses_without_parsing_stderr(tmp_path):
+    home,work=directories(tmp_path)
+    for code,expected in [('usage_limit_exceeded','MODEL_QUOTA_REACHED'),
+                          ('authentication_error','MODEL_AUTH_REQUIRED'),
+                          ('unrecognized_failure','MODEL_INVOCATION_FAILED')]:
+        script=fake_cli(tmp_path,f'''import json,sys
+print(json.dumps({{'type':'turn.failed','error':{{'code':{code!r}}}}}))
+print('quota reached',file=sys.stderr)
+sys.exit(1)
+''')
+        with pytest.raises(GatewayError,match=expected):
+            run_codex(request(),model='fixed-test-model',codex_home=home,
+                      work_root=work,executable=script)
+        assert list(work.iterdir())==[]
+
+
 def test_timeout_kills_child_before_removing_attempt(tmp_path):
     home,work=directories(tmp_path)
     script=fake_cli(tmp_path,'''import time

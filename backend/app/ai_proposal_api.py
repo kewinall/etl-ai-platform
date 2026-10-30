@@ -26,6 +26,7 @@ MODEL = 'gpt-6.1-sol'
 MANUAL_RETRYABLE = frozenset({
     'MODEL_AUTH_REQUIRED', 'MODEL_NOT_CONFIGURED', 'DEDICATED_CODEX_HOME_REQUIRED',
     'AI_PRIVATE_DIRECTORY_REQUIRED', 'MODEL_TIMEOUT', 'MODEL_INVOCATION_FAILED',
+    'MODEL_QUOTA_REACHED',
     'MODEL_OUTPUT_INVALID',
 })
 
@@ -94,6 +95,7 @@ class UsageSummary(BaseModel):
     requests: int
     succeeded: int
     failed: int
+    paused_auth_or_quota: int
     unknown: int
     reported_usage: int
     unreported_usage: int
@@ -160,7 +162,7 @@ def _retry(conn, actor, project_id, job_id, task_id, data, if_match):
         FOR UPDATE OF q''', (project_id, job_id, task_id)).fetchone()
     if not previous:
         raise DomainError(404, 'AI_PROPOSAL_NOT_FOUND', '找不到此作業的 AI 提案。')
-    if previous['status'] != 'FAILED' or previous['failure_code'] not in MANUAL_RETRYABLE:
+    if previous['status'] not in {'FAILED','PAUSED_AUTH_OR_QUOTA'} or previous['failure_code'] not in MANUAL_RETRYABLE:
         raise DomainError(409, 'AI_RETRY_DENIED', '只有已確認結束且可人工重試的失敗提案能重新排隊。')
     if previous['retry_generation'] >= 2:
         raise DomainError(409, 'AI_RETRY_LIMIT', '此提案已達兩次重試上限。')
@@ -249,6 +251,7 @@ def usage(project_id: UUID, job_id: UUID, actor: Identity):
         row = conn.execute('''SELECT count(*) requests,
             count(*) FILTER (WHERE q.status='SUCCEEDED') succeeded,
             count(*) FILTER (WHERE q.status='FAILED') failed,
+            count(*) FILTER (WHERE q.status='PAUSED_AUTH_OR_QUOTA') paused_auth_or_quota,
             count(*) FILTER (WHERE q.status='UNKNOWN') unknown,
             count(*) FILTER (WHERE r.usage IS NOT NULL) reported_usage,
             count(*) FILTER (WHERE r.usage IS NULL) unreported_usage,

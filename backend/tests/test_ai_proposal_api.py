@@ -131,6 +131,7 @@ def test_manual_retry_is_idempotent_bounded_and_preserves_input(queue_project):
     claimed = queue.claim('AI', uuid4(), 'AI_PROPOSAL')
     ai_proposals.fail(claimed['id'], claimed['worker_id'], claimed['epoch'],
                       claimed['lease_token'], 'MODEL_AUTH_REQUIRED')
+    assert user.get(path + '/' + first_id).json()['status'] == 'PAUSED_AUTH_OR_QUOTA'
     retry_path = path + '/' + first_id + '/retry'
     payload = {'reason':'重新完成專用模型登入後人工重試',
                'acknowledge_possible_usage':True}
@@ -170,7 +171,8 @@ def test_manual_retry_is_idempotent_bounded_and_preserves_input(queue_project):
     assert capped.status_code == 409 and capped.json()['error']['code'] == 'AI_RETRY_LIMIT'
     usage = user.get(path + '/usage')
     assert usage.status_code == 200
-    assert usage.json()['requests'] == 3 and usage.json()['failed'] == 3
+    assert usage.json()['requests'] == 3 and usage.json()['failed'] == 2
+    assert usage.json()['paused_auth_or_quota'] == 1
     assert usage.json()['unreported_usage'] == 3
     assert usage.json()['token_totals']['input_tokens'] is None
 

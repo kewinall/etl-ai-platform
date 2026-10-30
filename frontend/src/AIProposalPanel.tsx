@@ -13,16 +13,19 @@ type Proposal = { summary: string; ambiguities: string[]; questions: string[];
   unsupported: string[]; evidence_refs: string[] }
 type Detail = Summary & { environment_id: string; proposal: Proposal | null;
   snapshot: { requirements_text: string; sources: Source[] } }
-type Usage = { requests: number; succeeded: number; failed: number; unknown: number; reported_usage: number;
+type Usage = { requests: number; succeeded: number; failed: number; paused_auth_or_quota: number;
+  unknown: number; reported_usage: number;
   unreported_usage: number; attempts: number; token_totals: Record<string, number | null> }
 const statusNames: Record<string, string> = { QUEUED: '排隊中', RUNNING: '分析中', UNKNOWN: '失聯待核對',
-  SUCCEEDED: '候選建議已保存', FAILED: '分析失敗', CANCELLED: '已取消' }
+  SUCCEEDED: '候選建議已保存', FAILED: '分析失敗', PAUSED_AUTH_OR_QUOTA: '等待登入或配額恢復', CANCELLED: '已取消' }
 const typeNames = ['STRING', 'INT64', 'DECIMAL', 'BOOLEAN', 'DATE', 'DATETIME']
 const retryableFailures = new Set(['MODEL_AUTH_REQUIRED', 'MODEL_NOT_CONFIGURED', 'DEDICATED_CODEX_HOME_REQUIRED',
-  'AI_PRIVATE_DIRECTORY_REQUIRED', 'MODEL_TIMEOUT', 'MODEL_INVOCATION_FAILED', 'MODEL_OUTPUT_INVALID'])
+  'AI_PRIVATE_DIRECTORY_REQUIRED', 'MODEL_TIMEOUT', 'MODEL_INVOCATION_FAILED', 'MODEL_OUTPUT_INVALID',
+  'MODEL_QUOTA_REACHED'])
 const failureNames: Record<string, string> = { MODEL_AUTH_REQUIRED: '模型登入需要重新完成',
   MODEL_TIMEOUT: '模型呼叫逾時，程序已確認結束', MODEL_INVOCATION_FAILED: '模型呼叫失敗',
   MODEL_OUTPUT_INVALID: '模型回覆格式無法採用', MODEL_NOT_CONFIGURED: '固定模型設定未就緒',
+  MODEL_QUOTA_REACHED: '模型配額已達上限，等待恢復',
   DEDICATED_CODEX_HOME_REQUIRED: '專用模型目錄未就緒', AI_PRIVATE_DIRECTORY_REQUIRED: '模型私有目錄權限未就緒' }
 
 function seed(spec: Record<string, unknown>): Source[] {
@@ -52,7 +55,7 @@ export function AIProposalPanel({ path, revisionId, version, spec, environment, 
     confirmed && sources.length > 0 && sources.length <= 2 && sources.every(s => s.name.startsWith('synthetic_') &&
       s.fields.length > 0 && s.fields.every(f => !!f.name.trim()))
   const mayRetry = canRequest && !dirty && environment?.mode === 'TRIAL' && !!selected &&
-    selected.status === 'FAILED' && selected.revision_id === revisionId &&
+    ['FAILED','PAUSED_AUTH_OR_QUOTA'].includes(selected.status) && selected.revision_id === revisionId &&
     selected.environment_id === environment.id &&
     selected.retry_generation < 2 && retryableFailures.has(selected.failure_code ?? '')
   async function refresh() {
@@ -105,7 +108,7 @@ export function AIProposalPanel({ path, revisionId, version, spec, environment, 
       <div className="actions"><button type="button" className="primary" disabled={!ready} onClick={() => void a.run(request)}>請 AI 提出候選建議</button></div>
     </fieldset>}
     {usage && <section className="source-card" aria-label="AI 用量與治理"><h4>AI 用量與治理</h4>
-      <p>請求 {usage.requests} 件；完成 {usage.succeeded}、失敗 {usage.failed}、失聯待核對 {usage.unknown}。模型嘗試 {usage.attempts} 次。</p>
+      <p>請求 {usage.requests} 件；完成 {usage.succeeded}、失敗 {usage.failed}、等待登入或配額恢復 {usage.paused_auth_or_quota}、失聯待核對 {usage.unknown}。模型嘗試 {usage.attempts} 次。</p>
       <p>已回報用量 {usage.reported_usage} 件；未回報 {usage.unreported_usage} 件。未回報不等於零用量。</p>
       <p>已知 token 小計：輸入 {usage.token_totals.input_tokens?.toLocaleString() ?? '未知'}、輸出 {usage.token_totals.output_tokens?.toLocaleString() ?? '未知'}、總計 {usage.token_totals.total_tokens?.toLocaleString() ?? '未知'}。</p>
       <p className="fine muted">小計只包含模型實際回報的欄位；沒有回報的工作可能仍產生用量。</p></section>}
@@ -132,6 +135,7 @@ export function AIProposalPanel({ path, revisionId, version, spec, environment, 
         <button type="button" disabled={retryReason.trim().length < 10 || !retryAcknowledged} onClick={() => void a.run(retry)}>人工重試並排隊</button>
       </fieldset>}
       {selected.status === 'UNKNOWN' && <p className="notice error">失聯工作保留執行槽；請由管理員核對模型程序與結果，不能在此重新排隊。</p>}
+      {selected.status === 'PAUSED_AUTH_OR_QUOTA' && <p className="notice">請先恢復專用模型登入或帳戶配額，再由具權限者人工核對並重試；系統不會自動派送此工作。</p>}
     </section>}
   </section>
 }

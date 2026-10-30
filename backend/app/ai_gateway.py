@@ -21,6 +21,12 @@ MAX_RESULT_BYTES = 1_000_000
 MAX_EVENT_BYTES = 8_000_000
 MAX_SECONDS = 600
 MODEL_PROXY_URL = 'http://ai-proxy:3128'
+QUOTA_CODES = frozenset({
+    'usage_limit_exceeded', 'rate_limit_exceeded', 'credit_balance_exhausted',
+    'project_spend_limit_exceeded', 'organization_spend_limit_exceeded',
+    'organization_usage_limit_exceeded', 'session_budget_exceeded',
+})
+AUTH_CODES = frozenset({'authentication_error', 'invalid_api_key'})
 
 
 class StrictModel(BaseModel):
@@ -96,6 +102,26 @@ def build_prompt(request: ProposalInput) -> bytes:
     return encoded
 
 
+def classified_cli_failure(events: Path) -> str | None:
+    """Classify only an explicit machine code, never free-text stderr or model content."""
+    try:
+        if events.stat().st_size > MAX_EVENT_BYTES:
+            return None
+        for line in events.read_text(encoding='utf-8').splitlines():
+            event = json.loads(line)
+            if not isinstance(event, dict) or event.get('type') not in {'error', 'turn.failed'}:
+                continue
+            detail = event.get('error')
+            code = detail.get('code') if isinstance(detail, dict) else event.get('code')
+            if code in QUOTA_CODES:
+                return 'MODEL_QUOTA_REACHED'
+            if code in AUTH_CODES:
+                return 'MODEL_AUTH_REQUIRED'
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return None
+    return None
+
+
 def run_codex(request: ProposalInput, *, model: str, codex_home: Path, work_root: Path,
               executable: str = 'codex', timeout: int = MAX_SECONDS, cancelled=None):
     """Return (validated proposal, usage-or-None), never model-authored actions."""
@@ -168,8 +194,8 @@ def run_codex(request: ProposalInput, *, model: str, codex_home: Path, work_root
                 raise GatewayError(stop_reason)
         if process.returncode:
             # Never expose stderr or prompt in API errors or logs. Quota and
-            # authentication require an operator to inspect private evidence.
-            raise GatewayError('MODEL_INVOCATION_FAILED')
+            # authentication are named only when a structured CLI event proves them.
+            raise GatewayError(classified_cli_failure(events) or 'MODEL_INVOCATION_FAILED')
         if (not result.is_file() or result.stat().st_size > MAX_RESULT_BYTES
                 or events.stat().st_size > MAX_EVENT_BYTES or errors.stat().st_size > MAX_EVENT_BYTES):
             raise GatewayError('MODEL_OUTPUT_LIMIT')

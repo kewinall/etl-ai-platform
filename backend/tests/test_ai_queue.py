@@ -154,6 +154,22 @@ def test_confirmed_failure_releases_slot_but_unknown_never_does(queue_project):
         assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',(newer['id'],)).fetchone()['status']=='UNKNOWN'
 
 
+def test_confirmed_quota_failure_pauses_without_replaying(queue_project):
+    first=enqueue(queue_project)
+    claimed=queue.claim('AI',uuid4(),'AI_PROPOSAL')
+    ai_proposals.fail(claimed['id'],claimed['worker_id'],claimed['epoch'],
+                      claimed['lease_token'],'MODEL_QUOTA_REACHED')
+    with connect() as conn:
+        task=conn.execute('SELECT status,epoch FROM queue_tasks WHERE id=%s',(first['id'],)).fetchone()
+        assert task=={'status':'PAUSED_AUTH_OR_QUOTA','epoch':1}
+        assert conn.execute('SELECT code FROM ai_proposal_failures WHERE task_id=%s',
+                            (first['id'],)).fetchone()['code']=='MODEL_QUOTA_REACHED'
+        assert conn.execute("SELECT count(*) n FROM audit_events WHERE kind='ai_proposal_paused'").fetchone()['n']==1
+    assert queue.claim('AI',uuid4(),'AI_PROPOSAL') is None
+    with connect() as conn:
+        assert conn.execute('SELECT epoch FROM queue_tasks WHERE id=%s',(first['id'],)).fetchone()['epoch']==1
+
+
 def test_controller_heartbeats_and_persists_fake_provider_result(queue_project,monkeypatch):
     row=enqueue(queue_project)
     original=queue.worker_update

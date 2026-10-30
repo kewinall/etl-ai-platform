@@ -17,7 +17,7 @@ SAFE_FAILURES = frozenset({
     'DEDICATED_CODEX_HOME_REQUIRED', 'AI_PRIVATE_DIRECTORY_REQUIRED',
     'MODEL_TIMEOUT_POLICY', 'MODEL_TIMEOUT', 'MODEL_INVOCATION_FAILED',
     'MODEL_OUTPUT_LIMIT', 'MODEL_OUTPUT_INVALID',
-    'MODEL_AUTH_REQUIRED',
+    'MODEL_AUTH_REQUIRED', 'MODEL_QUOTA_REACHED',
 })
 USAGE_KEYS = frozenset({'input_tokens','cached_input_tokens','output_tokens','total_tokens'})
 
@@ -116,9 +116,12 @@ def fail(task_id, worker_id, epoch, lease_token, code):
         else:
             conn.execute('INSERT INTO ai_proposal_failures(task_id,epoch,code) VALUES (%s,%s,%s)',
                          (task_id,epoch,code))
-            conn.execute("UPDATE queue_tasks SET status='FAILED',finished_at=now(),lease_digest=NULL WHERE id=%s",
-                         (task_id,))
-            emit(conn,row['created_by'],row['project_id'],'ai_proposal_failed',task_id,
-                 {'code':code,'epoch':epoch})
+            status = ('PAUSED_AUTH_OR_QUOTA' if code in {'MODEL_AUTH_REQUIRED','MODEL_QUOTA_REACHED'}
+                      else 'FAILED')
+            conn.execute('''UPDATE queue_tasks SET status=%s,finished_at=now(),lease_digest=NULL
+                WHERE id=%s''', (status,task_id))
+            emit(conn,row['created_by'],row['project_id'],
+                 'ai_proposal_paused' if status == 'PAUSED_AUTH_OR_QUOTA' else 'ai_proposal_failed',
+                 task_id,{'code':code,'epoch':epoch})
     if fenced:
         raise DomainError(409,'WORKER_FENCED','工作已失聯或 lease 不符，拒絕回報。')
