@@ -3,6 +3,17 @@ const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
+const { execFileSync } = require('node:child_process')
+
+function syntheticProof() {
+  const database = process.env.ETL_AI_BROWSER_API_CONTAINER.replace(/-api$/, '-db')
+  const sql = `INSERT INTO connection_proofs (id,project_id,environment_id,connection_id,connection_version,secret_id,endpoint_host,endpoint_port,database_name,credential_source,runner_verified,verifier_verified,probe_image_digest,verified_at,expires_at)
+    SELECT '${crypto.randomUUID()}',project_id,environment_id,id,version,secret_id,endpoint_host,endpoint_port,database_name,'P0_LAB',true,true,
+      'sha256:4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4',now(),now()+interval '10 minutes'
+    FROM environment_connections WHERE connection_ref='trial' AND credential_state='UNPROVISIONED' RETURNING id;`
+  const result = execFileSync('docker', ['exec', database, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-A', '-t', '-U', 'postgres', '-d', 'etl_ai_test', '-c', sql], { encoding: 'utf8' })
+  assert.match(result, /INSERT 0 1/, 'synthetic proof must be scoped to one browser fixture')
+}
 
 ;(async () => {
   const state = process.env.ETL_AI_BROWSER_STATE
@@ -42,6 +53,13 @@ const crypto = require('node:crypto')
     await page.getByRole('button', { name: '以驗證證據啟用' }).click()
     await page.getByText('CONNECTION_PROOF_REQUIRED').waitFor()
     assert.equal(await page.getByText('尚未配置憑證').count(), 1)
+    syntheticProof()
+    page.once('dialog', dialog => void dialog.accept())
+    await page.getByRole('button', { name: '以驗證證據啟用' }).click()
+    await page.getByText('連線引用已啟用。').waitFor()
+    await page.getByText('已通過最低能力驗證').waitFor()
+    assert.equal(await page.getByRole('button', { name: '以驗證證據啟用' }).count(), 0)
+    assert.equal(await page.getByLabel('密碼', { exact: true }).count(), 0)
     await page.screenshot({ path: path.join(state, 'p4-connections-1280.png'), fullPage: true })
     await page.setViewportSize({ width: 390, height: 844 })
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'connection UI horizontal overflow')
@@ -55,6 +73,6 @@ const crypto = require('node:crypto')
     await page.screenshot({ path: path.join(state, 'p4-connections-390.png'), fullPage: true })
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'revoked UI horizontal overflow')
     assert.deepEqual(errors, [])
-    console.log(JSON.stringify({ status: 'PASS', viewport: [1280, 390], keyboard: true, missing_proof_denied: true, revoked: true, errors }))
+    console.log(JSON.stringify({ status: 'PASS', viewport: [1280, 390], keyboard: true, missing_proof_denied: true, synthetic_proof_activated: true, revoked: true, errors }))
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })
