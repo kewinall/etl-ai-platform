@@ -1,0 +1,2 @@
+row_id,bool_text,date_text,dt_text,date_val,dt_val,dt_shift,flag
+1,TRUE,2024-02-29,2026-10-30T12:00:00,2026-10-30,2026-10-30T23:30:00-04:00,2026-10-30T23:30:00-04:00,false

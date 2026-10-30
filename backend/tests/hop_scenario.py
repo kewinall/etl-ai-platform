@@ -119,3 +119,48 @@ def typed_source_scenario(fmt='CSV', timezone='Asia/Taipei'):
                    'table_name': 'typed_source_probe', 'fields': output_fields},
     }
     return design, {source_id: {'revision_id': revision_id, 'contract': contract}}
+
+
+def temporal_cast_scenario(timezone='Asia/Taipei', required=False):
+    """Bounded P3 BOOLEAN/DATE/DATETIME CAST with typed source inputs."""
+    source_id, revision_id = str(uuid4()), str(uuid4())
+    fields = [
+        {'name': 'row_id', 'type': 'STRING', 'nullable': False},
+        {'name': 'bool_text', 'type': 'STRING'},
+        {'name': 'date_text', 'type': 'STRING'},
+        {'name': 'dt_text', 'type': 'STRING'},
+        {'name': 'date_val', 'type': 'DATE', 'format': 'YYYY-MM-DD'},
+        {'name': 'dt_val', 'type': 'DATETIME', 'format': 'ISO8601', 'timezone': 'America/New_York'},
+        {'name': 'dt_shift', 'type': 'DATETIME', 'format': 'ISO8601', 'timezone': 'America/New_York'},
+        {'name': 'flag', 'type': 'BOOLEAN'},
+    ]
+    converted = [
+        {**fields[1], 'type': 'BOOLEAN', 'nullable': not required},
+        {**fields[2], 'type': 'DATE', 'format': 'YYYY-MM-DD'},
+        {**fields[3], 'type': 'DATETIME', 'format': 'ISO8601', 'timezone': timezone},
+        {**fields[4], 'type': 'DATETIME', 'format': 'ISO8601', 'timezone': 'Asia/Taipei'},
+        {**fields[5], 'type': 'DATE', 'format': 'YYYY-MM-DD', 'timezone': None},
+        {**fields[6], 'timezone': 'Asia/Taipei'},
+        {**fields[7], 'type': 'STRING'},
+    ]
+    conversions = [{'field': {k: v for k, v in field.items() if v is not None}}
+                   for field in converted]
+    target = [fields[0]] + [item['field'] for item in conversions]
+    design = {
+        'requirements': [{'id': 'R1', 'text': '驗證布林與日期 CAST',
+                          'acceptance': '精確時區、DST、NULL 及非法值拒絕'}],
+        'sources': [{'id': 'typed', 'source_id': source_id,
+                     'contract_revision_id': revision_id}],
+        'rules': [{'id': 'selected', 'op': 'SELECT', 'input': 'typed',
+                   'requirement_ids': ['R1'],
+                   'columns': [{'source': field['name'], 'target': field['name']}
+                               for field in fields]},
+                  {'id': 'casted', 'op': 'CAST', 'input': 'selected',
+                   'requirement_ids': ['R1'], 'conversions': conversions}],
+        'output': 'casted',
+        'target': {'connection_ref': 'trial', 'schema_name': 'synthetic',
+                   'table_name': 'temporal_cast_probe', 'fields': target},
+    }
+    contract = {'name': 'synthetic_temporal_cast', 'data_nature': 'synthetic',
+                'format': 'CSV', 'fields': fields}
+    return design, {source_id: {'revision_id': revision_id, 'contract': contract}}
