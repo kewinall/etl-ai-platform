@@ -45,9 +45,17 @@ async function review(page, jobName, stage) {
   const item = page.locator('article.review-card').filter({ has: page.getByRole('heading', { name: `${jobName} · S${stage}`, exact: true }) })
   await item.getByRole('button', { name: '查看送審規格與差異' }).click()
   await item.getByLabel('我已核對送審規格、固定證據及 TRIAL 環境').check()
-  await item.getByRole('button', { name: '核准此修訂' }).focus()
+  const approve = item.getByRole('button', { name: '核准此修訂' })
+  await approve.click({ trial: true })
+  await approve.focus()
   await page.keyboard.press('Enter')
-  await item.waitFor({ state: 'detached', timeout: 30000 })
+  try {
+    await item.waitFor({ state: 'detached', timeout: 30000 })
+  } catch (error) {
+    const card = await item.innerText().catch(() => 'card unavailable')
+    const notices = await page.locator('.notice.error').allTextContents()
+    throw new Error(`S${stage} review did not leave PENDING: ${JSON.stringify({ card: card.slice(0, 1200), notices })}`, { cause: error })
+  }
 }
 
 async function runMultiUser({ browser, owner, origin, state }) {

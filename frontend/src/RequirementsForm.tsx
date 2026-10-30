@@ -50,6 +50,9 @@ export function RequirementsForm({ value, disabled, onChange }: {
       while (questions.some((q: Question) => q.id === `Q${number}`)) number += 1
       onChange({ ...value, questions: [...questions, { id: `Q${number}`, question: '', answer: '' }] })
     }}>新增待釐清問題</button>
-    <p className="muted fine">目前由您確認需求；AI 解析與建議尚未開放。表單保存後仍保留版本、衝突草稿與人工審核。</p>
+    <label className="checklist"><input type="checkbox" checked={value.ai_data_policy === 'SYNTHETIC'}
+      onChange={e => onChange({ ...value, ai_data_policy: e.target.checked ? 'SYNTHETIC' : undefined })}/>
+      這份文字需求與準備提供給 AI 的來源名稱、欄位與說明都是合成資料；不含原檔、樣本值或客戶資料。</label>
+    <p className="muted fine">未勾選時仍可完成無 AI 設計與審核。AI 只提供候選建議，人工仍需核對並保存修訂。</p>
   </fieldset>
 }

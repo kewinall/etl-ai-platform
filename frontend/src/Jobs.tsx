@@ -1,3 +1,4 @@
+import { AIProposalPanel } from './AIProposalPanel'
 import { TestsetEditor } from './TestsetEditor'
 import { DesignEditor } from './DesignEditor'
 import { DesignPreview, type DesignVersion } from './DesignPreview'
@@ -101,6 +102,18 @@ function Editor({ base, jobId, context, environment, active, buffer, onBuffer, d
       {revisions.map(r => <details key={r.id}><summary>v{r.number} · {r.digest.slice(0, 12)}</summary><pre>{JSON.stringify(r.spec, null, 2)}</pre></details>)}
       {revisions.length > 1 && <><Field label="選擇比較的舊版本"><select value={older} onChange={e => setOlder(e.target.value)}><option value="">請選擇</option>{revisions.slice(1).map(r => <option key={r.id} value={r.id}>v{r.number}</option>)}</select></Field><button disabled={!older || a.busy} onClick={() => void a.run(async () => setDifference(await api(path + '/diff?before=' + older + '&after=' + revisions[0].id)))}>比較與最新版的差異</button>{difference !== null && <pre>{JSON.stringify(difference, null, 2)}</pre>}</>}
     </details><hr/>
+    <AIProposalPanel key={job?.head_revision_id ?? 'no-revision'} path={path}
+      revisionId={job?.head_revision_id ?? null} version={job?.version ?? 0}
+      spec={revisions.find(r => r.id === job?.head_revision_id)?.spec ?? {}}
+      environment={environment} canRequest={context.roles.includes('project_admin')}
+      canEdit={editable} dirty={body.dirty || stale} active={active}
+      onUseQuestions={questions => { const spec = parsed(); const existing: unknown[] = Array.isArray(spec.questions) ? spec.questions : []
+        const used = new Set(existing.filter((q: unknown): q is { id: string } => !!q && typeof q === 'object' && 'id' in q && typeof q.id === 'string').map(q => q.id))
+        const additions = questions.map(question => { let n = 1; while (used.has(`Q${n}`)) n += 1
+          const id = `Q${n}`; used.add(id); return { id, question, answer: '' } })
+        onBuffer({ ...body, text: JSON.stringify({ ...spec, questions: [...existing, ...additions] }, null, 2), dirty: true })
+        a.setMessage('AI 待補問題已加入未保存草稿；請人工核對後保存新修訂。')
+      }}/><hr/>
     <SourceContracts base={base} jobId={jobId} editable={editable} canUpload={context.roles.some(r => ['source_owner', 'editor', 'project_admin'].includes(r))} canReadData={canReadData} members={context.members} active={active} onUse={sources => { void a.run(async () => { onBuffer({ ...body, text: JSON.stringify({ ...parsed(), sources }, null, 2), dirty: true }); a.setMessage('來源說明已更新，請保存新修訂。') }) }}/><hr/>
     <h3>S2 需求審核</h3><p className="muted">送審綁定已保存修訂與目前環境，未保存的編輯內容不會送審。</p>
     {completeness && <div className={requirementsReady ? 'notice' : 'notice error'} role="status">需求完整度：{requirementsReady ? '可準備送審' : '尚有待補內容'}
