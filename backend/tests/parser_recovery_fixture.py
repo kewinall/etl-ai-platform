@@ -79,6 +79,13 @@ if mode=='seed':
         assert intent.status_code==201,intent.text
         assert approve(c,base,submit(c,base,job,{**review,'stage':3,'evidence':[],
             'design_revision_id':design.json()['id']})).status_code==200
+        candidate=c.post(base+f'/jobs/{job}/candidates',json={
+            'design_revision_id':design.json()['id'],'environment_id':env,
+            'business_date':'2026-10-29','batch_code':'B01'})
+        assert candidate.status_code==201,candidate.text
+        candidate_status=c.get(base+f'/jobs/{job}/candidates/{candidate.json()["id"]}')
+        assert candidate_status.status_code==200 and candidate_status.json()['basis_current']
+        assert candidate_status.json()['execution_ready'] is False
         intake_raw=b'file_first_id,amount\n003,30.75\n'
         intake_data=source_intakes.IntakeInput(filename='file-first.csv',format='CSV',
             size_bytes=len(intake_raw),digest=hashlib.sha256(intake_raw).hexdigest()).model_dump()
@@ -108,10 +115,13 @@ with connect() as conn:
     job=conn.execute("SELECT id,project_id FROM jobs WHERE name='Restore dataset'").fetchone()
     ready=active_sources.readiness(conn,job['project_id'],job['id'],'2026-10-29','B01')
     assert ready['status']=='READY_FOR_MANUAL_START' and ready['automatic_start'] is False
-    for table,count in [('source_uploads',3),('source_validations',3),('source_confirmations',3),('source_intakes',1),('intake_chunks',1),('intake_validations',1),('parser_attempts',4),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('design_intent_confirmations',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2)]:
+    for table,count in [('source_uploads',3),('source_validations',3),('source_confirmations',3),('source_intakes',1),('intake_chunks',1),('intake_validations',1),('parser_attempts',4),('active_sources',1),('source_selection_history',2),('queue_tasks',0),('design_revisions',1),('design_source_bindings',1),('design_intent_confirmations',1),('testset_revisions',1),('oracle_confirmations',1),('evaluation_receipts',1),('review_items',2),('approvals',2),('generated_candidates',1)]:
         from psycopg import sql
         assert conn.execute(sql.SQL('SELECT count(*) n FROM {}').format(sql.Identifier(table))).fetchone()['n']==count
     assert not conn.execute("SELECT 1 FROM parser_attempts WHERE status!='COMPLETED'").fetchone()
+    generated=conn.execute('SELECT hpl_bytes,hpl_sha256,manifest FROM generated_candidates').fetchone()
+    assert hashlib.sha256(generated['hpl_bytes']).hexdigest()==generated['hpl_sha256']
+    assert generated['manifest']['execution_ready'] is False
     assert len(source_intakes.storage_manifest(conn))==2
     adopted=conn.execute('SELECT * FROM source_uploads WHERE intake_id IS NOT NULL').fetchone()
     intake=source_intakes.get(conn,adopted['project_id'],adopted['intake_id'])
