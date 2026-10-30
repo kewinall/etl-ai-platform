@@ -85,3 +85,37 @@ def numeric_cast_scenario(rounding='HALF_UP'):
                    'table_name': 'cast_probe', 'fields': target},
     }
     return design, {source_id: {'revision_id': revision_id, 'contract': contract}}
+
+
+def typed_source_scenario(fmt='CSV', timezone='Asia/Taipei'):
+    """All six source contract types, with SELECT rename after boundary parse."""
+    source_id, revision_id = str(uuid4()), str(uuid4())
+    fields = [
+        {'name': 'row_id', 'type': 'STRING', 'nullable': False},
+        {'name': 'n', 'type': 'INT64'},
+        {'name': 'amount', 'type': 'DECIMAL', 'precision': 38, 'scale': 2},
+        {'name': 'flag', 'type': 'BOOLEAN'},
+        {'name': 'day', 'type': 'DATE', 'format': 'YYYY-MM-DD'},
+        {'name': 'at', 'type': 'DATETIME', 'format': 'ISO8601', 'timezone': timezone},
+        {'name': 'note', 'type': 'STRING', 'length': 2, 'byte_length': 6},
+    ]
+    contract = {'name': 'synthetic_typed_source', 'data_nature': 'synthetic',
+                'format': fmt, 'fields': fields}
+    if fmt == 'XLSX':
+        contract['sheet_name'] = 'Data'
+    targets = ['row_id', 'n', 'amount', 'flag', 'day', 'event_time', 'memo']
+    output_fields = [{**field, 'name': name} for field, name in zip(fields, targets, strict=True)]
+    design = {
+        'requirements': [{'id': 'R1', 'text': '驗證六型別來源',
+                          'acceptance': '精確數值、布林、日期、DST、標記與拒絕'}],
+        'sources': [{'id': 'typed', 'source_id': source_id,
+                     'contract_revision_id': revision_id}],
+        'rules': [{'id': 'selected', 'op': 'SELECT', 'input': 'typed',
+                   'requirement_ids': ['R1'],
+                   'columns': [{'source': field['name'], 'target': name}
+                               for field, name in zip(fields, targets, strict=True)]}],
+        'output': 'selected',
+        'target': {'connection_ref': 'trial', 'schema_name': 'synthetic',
+                   'table_name': 'typed_source_probe', 'fields': output_fields},
+    }
+    return design, {source_id: {'revision_id': revision_id, 'contract': contract}}
