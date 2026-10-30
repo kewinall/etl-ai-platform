@@ -139,14 +139,53 @@ def test_task_check_rejects_binding_change_during_gate(monkeypatch):
                'actor_id': str(uuid4()), 'epoch': 1}
     observed = []
     monkeypatch.setattr(gate, 'task_binding', lambda *_: binding)
-    monkeypatch.setattr(gate, 'check', lambda *args: observed.append(args) or
-                        {'result': 'P4_CONNECTION_GATE_PASS', 'write_authorized': False})
+    monkeypatch.setattr(gate, 'checked_connection', lambda *args: (
+        observed.append(args) or {'result': 'P4_CONNECTION_GATE_PASS', 'write_authorized': False},
+        ('stable',)))
     result = gate.check_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)
     assert result['result'] == 'P4_TASK_BOUND_CHECK_PASS'
     assert result['write_authorized'] is False
     assert observed == [(binding['project_id'], binding['environment_id'],
-                         binding['connection_id'], binding['actor_id'])]
+                         binding['connection_id'], binding['actor_id'])] * 2
     calls = iter((binding, {**binding, 'actor_id': str(uuid4())}))
     monkeypatch.setattr(gate, 'task_binding', lambda *_: next(calls))
     with pytest.raises(RuntimeError, match='changed during check'):
+        gate.check_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)
+
+
+def test_task_check_refuses_connection_revoke_during_prewrite(monkeypatch):
+    binding = {'task_id': str(uuid4()), 'project_id': str(uuid4()),
+               'environment_id': str(uuid4()), 'connection_id': str(uuid4()),
+               'actor_id': str(uuid4()), 'epoch': 1}
+    active = fixture_row()
+    active.update({'project_id': binding['project_id'], 'environment_id': binding['environment_id'],
+                   'id': binding['connection_id'], 'credential_source': 'P0_LAB', 'version': 2})
+    revoked = {**active, 'credential_state': 'REVOKED', 'verified_at': None, 'version': 3}
+    rows = iter((active, revoked))
+    monkeypatch.setattr(gate, 'task_binding', lambda *_: binding)
+    monkeypatch.setattr(gate.credentials, 'lookup', lambda *_: next(rows))
+    monkeypatch.setattr(gate, 'execute_grant', lambda *_: True)
+    monkeypatch.setattr(gate, 'p0_lab_credentials_present', lambda: None)
+    with pytest.raises(RuntimeError, match='not verified and active'):
+        gate.check_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)
+
+
+def test_task_check_refuses_permission_or_version_change_during_prewrite(monkeypatch):
+    binding = {'task_id': str(uuid4()), 'project_id': str(uuid4()),
+               'environment_id': str(uuid4()), 'connection_id': str(uuid4()),
+               'actor_id': str(uuid4()), 'epoch': 1}
+    row = fixture_row()
+    row.update({'project_id': binding['project_id'], 'environment_id': binding['environment_id'],
+                'id': binding['connection_id'], 'credential_source': 'P0_LAB', 'version': 2})
+    monkeypatch.setattr(gate, 'task_binding', lambda *_: binding)
+    monkeypatch.setattr(gate.credentials, 'lookup', lambda *_: row)
+    monkeypatch.setattr(gate, 'p0_lab_credentials_present', lambda: None)
+    grants = iter((True, False))
+    monkeypatch.setattr(gate, 'execute_grant', lambda *_: next(grants))
+    with pytest.raises(RuntimeError, match='execute grant denied'):
+        gate.check_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)
+    versions = iter((row, {**row, 'version': 3}))
+    monkeypatch.setattr(gate.credentials, 'lookup', lambda *_: next(versions))
+    monkeypatch.setattr(gate, 'execute_grant', lambda *_: True)
+    with pytest.raises(RuntimeError, match='connection changed during check'):
         gate.check_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)

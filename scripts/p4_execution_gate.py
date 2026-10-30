@@ -122,7 +122,7 @@ def p0_lab_credentials_present():
         raise RuntimeError('P0 trial credentials are not private')
 
 
-def check(project_id, environment_id, connection_id, actor_id):
+def checked_connection(project_id, environment_id, connection_id, actor_id):
     row = credentials.lookup(project_id, environment_id, connection_id)
     if row['credential_state'] != 'ACTIVE' or not row.get('verified_at'):
         raise RuntimeError('connection not verified and active')
@@ -138,16 +138,36 @@ def check(project_id, environment_id, connection_id, actor_id):
             credential_present(row, role)
     else:
         raise RuntimeError('unknown credential source')
-    return {'result': 'P4_CONNECTION_GATE_PASS', 'project_id': str(row['project_id']),
-            'environment_id': str(row['environment_id']), 'connection_id': str(row['id']),
-            'write_authorized': False}
+    result = {'result': 'P4_CONNECTION_GATE_PASS', 'project_id': str(row['project_id']),
+              'environment_id': str(row['environment_id']), 'connection_id': str(row['id']),
+              'write_authorized': False}
+    # Keep the catalog identity private while comparing both reads. The public
+    # result must never include the secret identifier or credential metadata.
+    snapshot = tuple(row.get(key) for key in (
+        'project_id', 'environment_id', 'id', 'secret_id', 'version',
+        'credential_state', 'credential_source', 'verified_at', 'engine',
+        'endpoint_host', 'endpoint_port', 'database_name', 'mode'))
+    return result, snapshot
+
+
+def check(project_id, environment_id, connection_id, actor_id):
+    return checked_connection(project_id, environment_id, connection_id, actor_id)[0]
 
 
 def check_task(task_id, worker_id, epoch, lease_token):
     binding = task_binding(task_id, worker_id, epoch, lease_token)
-    result = check(binding['project_id'], binding['environment_id'],
-                   binding['connection_id'], binding['actor_id'])
+    scope = (binding['project_id'], binding['environment_id'],
+             binding['connection_id'], binding['actor_id'])
+    result, first = checked_connection(*scope)
     # A revoke, pause, or worker fence during the connection check must fail.
+    if task_binding(task_id, worker_id, epoch, lease_token) != binding:
+        raise RuntimeError('P4 task changed during check')
+    # Re-evaluate current authorization and credential metadata after the
+    # lease read. A revoke or permission withdrawal during the first check
+    # must not produce a passing pre-write result.
+    _, second = checked_connection(*scope)
+    if second != first:
+        raise RuntimeError('P4 connection changed during check')
     if task_binding(task_id, worker_id, epoch, lease_token) != binding:
         raise RuntimeError('P4 task changed during check')
     return {**result, 'result': 'P4_TASK_BOUND_CHECK_PASS',
