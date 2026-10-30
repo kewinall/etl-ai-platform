@@ -1,4 +1,7 @@
 import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -7,6 +10,11 @@ from app.p4_connection_api import PROBE_IMAGE_DIGEST
 from psycopg import Error
 from test_auth import admin, auth_env, create_user
 from test_queue import add, queue_project
+
+scripts = next(parent / 'scripts' for parent in Path(__file__).resolve().parents
+               if (parent / 'scripts' / 'p4_execution_gate.py').is_file())
+sys.path.insert(0, str(scripts))
+import p4_execution_gate as gate
 
 __all__ = ['admin', 'auth_env', 'queue_project']
 pytestmark = pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),
@@ -102,6 +110,65 @@ def test_proof_cannot_be_changed_or_reused_after_revoke(admin):
         'Idempotency-Key': 'revoke', 'If-Match': '"2"'}).status_code == 200
     assert owner.post(route, json={}, headers={
         'Idempotency-Key': 'reactivate', 'If-Match': '"3"'}).json()['error']['code'] == 'CONNECTION_ACTIVATION_DENIED'
+
+
+def test_active_connection_gate_rechecks_grant_and_revoke_against_database(admin, monkeypatch):
+    platform, _, _ = admin
+    owner, _, owner_id = create_user(platform, 'p4-gate-owner',
+                                     ['project_admin', 'operator'])
+    project = platform.post('/api/projects', json={'name': 'P4 Gate Recheck',
+                                                   'owner_id': owner_id}).json()['id']
+    base = f'/api/projects/{project}'
+    assert owner.put(base + f'/members/{owner_id}',
+                     json={'roles': ['project_admin', 'operator']}).status_code == 200
+    env = owner.post(base + '/environments',
+                     json={'name': 'Trial', 'mode': 'TRIAL'}).json()['id']
+    grant = base + f'/environments/{env}/grants/{owner_id}'
+    assert owner.put(grant, json={'actions': ['execute']}).status_code == 200
+    route = base + f'/environments/{env}/connections'
+    item = owner.post(route, json={'connection_ref': 'trial',
+                                   'database_name': 'AIServer'}).json()
+    insert_proof(item)
+    active = owner.post(route + f'/{item["id"]}/activate', json={}, headers={
+        'Idempotency-Key': 'gate-activate', 'If-Match': '"1"'})
+    assert active.status_code == 200, active.text
+
+    def catalog(project_id, environment_id, connection_id):
+        with connect() as conn:
+            row = conn.execute('''SELECT c.*,e.mode FROM environment_connections c
+                JOIN environments e ON e.project_id=c.project_id AND e.id=c.environment_id
+                WHERE c.project_id=%s AND c.environment_id=%s AND c.id=%s''',
+                (UUID(project_id), UUID(environment_id), UUID(connection_id))).fetchone()
+        assert row is not None
+        return {key: str(value) if isinstance(value, UUID) else value
+                for key, value in row.items()}
+
+    def test_database(args, **_kwargs):
+        if args[:2] == ['docker', 'compose']:
+            return SimpleNamespace(stdout='isolated-test-db')
+        assert args[:3] == ['docker', 'exec', 'isolated-test-db']
+        statement = args[args.index('-c') + 1]
+        with connect() as conn:
+            row = conn.execute(statement).fetchone()
+        return SimpleNamespace(stdout='t' if next(iter(row.values())) else 'f')
+
+    monkeypatch.setattr(gate.credentials, 'lookup', catalog)
+    monkeypatch.setattr(gate.subprocess, 'run', test_database)
+    monkeypatch.setattr(gate, 'p0_lab_credentials_present', lambda: None)
+    scope = (project, env, item['id'], owner_id)
+    assert gate.check(*scope)['write_authorized'] is False
+
+    assert owner.put(grant, json={'actions': []}).status_code == 200
+    with pytest.raises(RuntimeError, match='execute grant denied'):
+        gate.check(*scope)
+    assert owner.put(grant, json={'actions': ['execute']}).status_code == 200
+    assert gate.check(*scope)['result'] == 'P4_CONNECTION_GATE_PASS'
+
+    revoked = owner.post(route + f'/{item["id"]}/revoke', json={}, headers={
+        'Idempotency-Key': 'gate-revoke', 'If-Match': '"2"'})
+    assert revoked.status_code == 200, revoked.text
+    with pytest.raises(RuntimeError, match='not verified and active'):
+        gate.check(*scope)
 
 
 def test_p4_task_scope_and_purpose_are_constrained_without_public_dispatch(queue_project):
