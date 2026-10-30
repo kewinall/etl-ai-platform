@@ -102,3 +102,38 @@ def register_connection(project_id: UUID, environment_id: UUID,
         {'operation': 'register_connection', 'environment_id': str(environment_id),
          **data.model_dump(mode='json')}, action, roles={'project_admin'})
     return value
+
+
+@router.post('/{connection_id}/revoke', response_model=ConnectionView)
+def revoke_connection(project_id: UUID, environment_id: UUID, connection_id: UUID,
+                      actor: Identity, key: Key = None,
+                      if_match: Annotated[str | None, Header(alias='If-Match')] = None):
+    def action(conn):
+        environment(conn, project_id, environment_id)
+        row = conn.execute('''SELECT * FROM environment_connections
+            WHERE project_id=%s AND environment_id=%s AND id=%s FOR UPDATE''',
+            (project_id, environment_id, connection_id)).fetchone()
+        if not row:
+            raise DomainError(404, 'CONNECTION_NOT_FOUND', '找不到此環境連線。')
+        if if_match is None:
+            raise DomainError(428, 'IF_MATCH_REQUIRED', '撤銷必須附帶版本。')
+        if if_match != f'"{row["version"]}"':
+            raise DomainError(409, 'CONNECTION_VERSION_CONFLICT', '連線版本已變更，請重新載入。')
+        if row['credential_state'] == 'REVOKED':
+            raise DomainError(409, 'CONNECTION_REVOKED', '連線已撤銷。')
+        changed = conn.execute('''UPDATE environment_connections
+            SET credential_state='REVOKED', verified_at=NULL,
+                version=version+1, updated_at=now()
+            WHERE project_id=%s AND environment_id=%s AND id=%s
+            RETURNING *''', (project_id, environment_id, connection_id)).fetchone()
+        emit(conn, actor.id, project_id, 'connection_revoked', connection_id,
+             {'environment_id': str(environment_id),
+              'connection_ref': changed['connection_ref']})
+        return safe_view(changed), 200
+
+    value, _ = service.command(
+        actor, project_id, key,
+        {'operation': 'revoke_connection', 'environment_id': str(environment_id),
+         'connection_id': str(connection_id), 'if_match': if_match},
+        action, roles={'project_admin'})
+    return value

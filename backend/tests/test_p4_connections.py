@@ -81,3 +81,36 @@ def test_connection_environment_grant_and_cross_project_boundary(admin):
                                                  'owner_id': owner_id}).json()['id']
     assert owner.get(f'/api/projects/{other}/environments/{env}/connections').status_code == 404
     assert owner.get(base + f'/environments/{prod}/connections').json() == []
+
+
+def test_connection_revoke_is_scoped_versioned_and_audited(admin):
+    platform, _, _ = admin
+    owner, _, owner_id = create_user(platform, 'p4-revoke-owner',
+                                     ['project_admin'])
+    other, _, _other_id = create_user(platform, 'p4-revoke-other',
+                                     ['project_admin'])
+    project = platform.post('/api/projects', json={'name': 'P4 Revoke',
+                                                    'owner_id': owner_id}).json()['id']
+    env = owner.post(f'/api/projects/{project}/environments',
+                     json={'name': 'Trial', 'mode': 'TRIAL'}).json()['id']
+    base = f'/api/projects/{project}/environments/{env}/connections'
+    created = owner.post(base, json={'connection_ref': 'trial',
+                                      'database_name': 'docker'}).json()
+    route = base + f'/{created["id"]}/revoke'
+    headers = {'Idempotency-Key': 'revoke-trial', 'If-Match': '"1"'}
+    assert other.post(route, json={}, headers=headers).status_code == 403
+    assert platform.post(route, json={}, headers=headers).status_code == 403
+    assert owner.post(route, json={}, headers={'Idempotency-Key': 'missing-version'}).status_code == 428
+    assert owner.post(route, json={}, headers={'Idempotency-Key': 'stale',
+                                      'If-Match': '"0"'}).status_code == 409
+    revoked = owner.post(route, json={}, headers=headers)
+    assert revoked.status_code == 200, revoked.text
+    row = revoked.json()
+    assert row['credential_state'] == 'REVOKED' and row['verified_at'] is None
+    assert row['version'] == 2
+    assert owner.post(route, json={}, headers=headers).json() == row
+    assert owner.post(route, json={}, headers={'Idempotency-Key': 'different',
+                                      'If-Match': '"2"'}).json()['error']['code'] == 'CONNECTION_REVOKED'
+    assert owner.get(base).json() == [row]
+    with connect() as conn:
+        assert conn.execute("SELECT count(*) n FROM audit_events WHERE kind='connection_revoked' AND subject_id=%s", (UUID(created['id']),)).fetchone()['n'] == 1
