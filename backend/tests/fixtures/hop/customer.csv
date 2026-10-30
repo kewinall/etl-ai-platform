@@ -1,0 +1,6 @@
+﻿row_id,region,customer_id,status
+C1,北區,C001,ACTIVE
+C2,北區,,ACTIVE
+C3,南區,C003,ACTIVE
+C4,南區,C004,ACTIVE
+C5,北區,C005,INACTIVE

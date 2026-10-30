@@ -1,0 +1,3 @@
+# Preserve byte-identical P0/ASF Hop 2.12 samples and CRLF/BOM synthetic fixture.
+backend/app/hop_templates/*.hpl whitespace=-blank-at-eol
+backend/tests/fixtures/hop/*.csv whitespace=-blank-at-eol
