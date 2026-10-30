@@ -54,3 +54,34 @@ def semantics_scenario():
                               {'name': 'text', 'type': 'STRING'}]},
     }
     return design, {source_id: {'revision_id': revision_id, 'contract': contract}}
+
+
+def numeric_cast_scenario(rounding='HALF_UP'):
+    """All-STRING source, with a real Hop INT64 and DECIMAL cast output."""
+    source_id, revision_id = str(uuid4()), str(uuid4())
+    fields = [{'name': 'row_id', 'type': 'STRING', 'nullable': False},
+              {'name': 'amount', 'type': 'STRING'},
+              {'name': 'n', 'type': 'STRING'}]
+    contract = {'name': 'synthetic_numeric_cast', 'data_nature': 'synthetic',
+                'format': 'CSV', 'fields': fields}
+    target = [fields[0],
+              {'name': 'amount', 'type': 'DECIMAL', 'precision': 38, 'scale': 2},
+              {'name': 'n', 'type': 'INT64'}]
+    design = {
+        'requirements': [{'id': 'R1', 'text': '精確數值轉型',
+                          'acceptance': '38 位小數、邊界整數、NULL、捨入及拒絕'}],
+        'sources': [{'id': 'numbers', 'source_id': source_id,
+                     'contract_revision_id': revision_id}],
+        'rules': [{'id': 'selected', 'op': 'SELECT', 'input': 'numbers',
+                   'requirement_ids': ['R1'],
+                   'columns': [{'source': item['name'], 'target': item['name']}
+                               for item in fields]},
+                  {'id': 'casted', 'op': 'CAST', 'input': 'selected',
+                   'requirement_ids': ['R1'],
+                   'conversions': [{'field': target[1], 'rounding': rounding},
+                                   {'field': target[2]}]}],
+        'output': 'casted',
+        'target': {'connection_ref': 'trial', 'schema_name': 'synthetic',
+                   'table_name': 'cast_probe', 'fields': target},
+    }
+    return design, {source_id: {'revision_id': revision_id, 'contract': contract}}
