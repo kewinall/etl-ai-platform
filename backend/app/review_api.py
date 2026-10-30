@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field, field_validator
 
-from app import design_reviews, reviews, service
+from app import design_reviews, execution_reviews, reviews, service
 from app.access import Actor, authorize, current_actor
 from app.db import connect
 
@@ -28,6 +28,9 @@ class SubmitInput(BaseModel):
     reviewer_id: UUID
     due_at: datetime | None = None
     design_revision_id: UUID | None = None
+    candidate_id: UUID | None = None
+    evaluation_receipt_id: UUID | None = None
+    connection_id: UUID | None = None
 
 
 class DecisionInput(BaseModel):
@@ -56,10 +59,15 @@ class ReturnInput(DecisionInput):
 
 @router.post('/jobs/{job_id}/reviews',status_code=201)
 def submit(project_id: UUID, job_id: UUID, data: SubmitInput, actor: Identity, key: Key=None):
-    return service.control_command(actor,key,{'operation':'submit_review','project_id':str(project_id),'job_id':str(job_id),**data.model_dump(mode='json',exclude={'design_revision_id'} if data.design_revision_id is None else set())},
+    optional={'design_revision_id','candidate_id','evaluation_receipt_id','connection_id'}
+    omitted={field for field in optional if getattr(data,field) is None}
+    execution_context={field:getattr(data,field) for field in
+                       ('candidate_id','evaluation_receipt_id','connection_id')}
+    return service.control_command(actor,key,{'operation':'submit_review','project_id':str(project_id),'job_id':str(job_id),**data.model_dump(mode='json',exclude=omitted)},
         lambda c: authorize(c,actor,project_id,write=True),
         lambda c: reviews.submit(c,actor,project_id,job_id,data.revision_id,data.environment_id,data.stage,
-                                 [e.model_dump() for e in data.evidence],data.reviewer_id,data.due_at,data.design_revision_id))
+                                 [e.model_dump() for e in data.evidence],data.reviewer_id,data.due_at,
+                                 data.design_revision_id,execution_context))
 
 
 @router.get('/reviews')
@@ -87,7 +95,7 @@ def stages(project_id: UUID, job_id: UUID, actor: Identity, environment_id: UUID
         return {'revision_id':current['head_revision_id'],'stages':[
             {'stage':f'S{stage}','name':name,
              'ready':stage==1 or (stage==2 and requirements_state['ready']) or (stage==3 and design_state['ready']),
-             'blocking_reason':'CAPABILITY_NOT_READY' if stage>=4 else design_state['blocking_reason'] if stage==3 else 'SPEC_INCOMPLETE' if stage==2 and not requirements_state['ready'] else None,
+             'blocking_reason':'CAPABILITY_NOT_READY' if stage>=5 else 'EXECUTION_CONTEXT_REQUIRED' if stage==4 else design_state['blocking_reason'] if stage==3 else 'SPEC_INCOMPLETE' if stage==2 and not requirements_state['ready'] else None,
              'reviews':[r for r in rows if r['stage']==stage and r['revision_id']==current['head_revision_id']]}
             for stage,(name,_) in reviews.STAGES.items()]}
 
@@ -131,3 +139,15 @@ def design_review_context(project_id: UUID,job_id: UUID,environment_id: UUID,act
     with connect() as conn:
         authorize(conn,actor,project_id)
         return design_reviews.context(conn,project_id,job_id,environment_id)
+
+
+@router.get('/jobs/{job_id}/execution-review-context')
+def execution_review_context(project_id: UUID, job_id: UUID, environment_id: UUID,
+                             candidate_id: UUID, evaluation_receipt_id: UUID,
+                             connection_id: UUID, actor: Identity):
+    with connect() as conn:
+        authorize(conn,actor,project_id)
+        current=service.job(conn,project_id,job_id)
+        return execution_reviews.context(conn,project_id,job_id,
+            current['head_revision_id'],environment_id,candidate_id,
+            evaluation_receipt_id,connection_id)

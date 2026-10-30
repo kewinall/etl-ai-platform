@@ -192,8 +192,8 @@ def test_required_optional_empty_and_atomic_selection(review_project,tmp_path,mo
 
 
 def test_dataset_invalidation_starts_at_s4_and_matches_batch(review_project,tmp_path):
-    # Synthetic downstream rows test invalidation boundaries only. They do not
-    # claim S3/S4 capabilities, whose public API remains unavailable.
+    # Synthetic downstream rows test invalidation boundaries only; real S4
+    # reviews require server-verified candidate, oracle and connection proof.
     _,c,_,base,job,payload=review_project
     s=source(c,base,job); u=ready_upload(c,base,s,tmp_path)
     review=submit(c,base,job,payload)
@@ -214,4 +214,4 @@ def test_dataset_invalidation_starts_at_s4_and_matches_batch(review_project,tmp_
         rows=conn.execute('SELECT * FROM approval_invalidations').fetchall()
         assert len(rows)==1 and rows[0]['approval_id']==approvals[1]
         assert rows[0]['reason']=='DATASET_CHANGED' and rows[0]['semantic_restart_stage']==4
-    assert c.post(base+f'/jobs/{job}/reviews',json={**payload,'stage':4}).json()['error']['code']=='CAPABILITY_NOT_READY'
+    assert c.post(base+f'/jobs/{job}/reviews',json={**payload,'stage':4}).json()['error']['code']=='EXECUTION_EVIDENCE_SERVER_ONLY'

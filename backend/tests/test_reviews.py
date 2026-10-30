@@ -65,7 +65,8 @@ def test_trial_approval_atomic_snapshot_and_idempotency(review_project):
     stages = c.get(base+f'/jobs/{job}/stages').json()['stages']
     assert [s['stage'] for s in stages]==[f'S{i}' for i in range(1,8)]
     assert stages[2]['blocking_reason']=='ENVIRONMENT_REQUIRED'
-    assert all(s['blocking_reason']=='CAPABILITY_NOT_READY' for s in stages[3:])
+    assert stages[3]['blocking_reason']=='EXECUTION_CONTEXT_REQUIRED'
+    assert all(s['blocking_reason']=='CAPABILITY_NOT_READY' for s in stages[4:])
 
 
 def test_missing_tampered_cross_revision_and_future_evidence(review_project):

@@ -58,7 +58,7 @@ def test_s3_requires_current_s2_and_server_generated_design(review_project):
     assert state(c,base,job,p)['fingerprint']==ctx['fingerprint']
     with connect() as conn:
         assert conn.execute('SELECT status FROM review_items WHERE id=%s',(item['id'],)).fetchone()['status']=='APPROVED'
-    assert c.post(base+f'/jobs/{job}/reviews',json={**p,'stage':4}).json()['error']['code']=='CAPABILITY_NOT_READY'
+    assert c.post(base+f'/jobs/{job}/reviews',json={**p,'stage':4}).json()['error']['code']=='EXECUTION_EVIDENCE_SERVER_ONLY'
     stages=c.get(base+f'/jobs/{job}/stages',params={'environment_id':p['environment_id']}).json()['stages']
     assert stages[2]['ready'] and not stages[3]['ready']
     with connect() as conn:
