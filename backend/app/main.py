@@ -22,6 +22,7 @@ from app.design_intent_api import router as design_intent_router
 from app.evaluation_api import router as evaluation_router
 from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, RevisionView
 from app.p3_candidate_api import router as p3_candidate_router
+from app.p4_connection_api import router as p4_connection_router
 from app.parser_api import router as parser_router
 from app.queue_api import router as queue_router
 from app.review_api import router as review_router
@@ -54,6 +55,7 @@ app.include_router(source_intake_router)
 app.include_router(upload_router)
 app.include_router(parser_router)
 app.include_router(p3_candidate_router)
+app.include_router(p4_connection_router)
 Identity = Annotated[Actor, Depends(current_actor)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key")]
 
