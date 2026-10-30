@@ -1,4 +1,5 @@
 """One-shot P4 trial verifier check; no credential file or write capability."""
+import hashlib
 import json
 import secrets
 import shutil
@@ -12,6 +13,10 @@ LAB = 'vertica-lab'
 IMAGE = 'sha256:4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4'
 ROLE_FILES = {'verifier': 'etl_ai_p0_verifier', 'runner': 'etl_ai_p0_runner'}
 ROLE_SOURCES = {'verifier': 'P4VerifierProbe.java', 'runner': 'P4RunnerProbe.java'}
+ROLE_SOURCE_DIGESTS = {
+    'verifier': 'e5f302199ddf91cdc458787d651cb3360c66aa96c40774c9704a30136dc354e0',
+    'runner': '62e68d530200d1268e01e9cd4121f34db1516fb63395168eeb5515ffc59bef5c',
+}
 FLOOR_KIB = 3 * 1024 * 1024
 
 
@@ -30,14 +35,22 @@ def inspect():
     return json.loads(command(['docker', 'inspect', LAB]).stdout)[0]
 
 
-def run_roles(roles=('verifier',)):
+def fixed_source(role):
+    source = Path(__file__).with_name(ROLE_SOURCES[role])
+    if (not source.is_file() or source.is_symlink() or source.stat().st_size > 128 * 1024
+            or hashlib.sha256(source.read_bytes()).hexdigest() != ROLE_SOURCE_DIGESTS[role]):
+        raise RuntimeError('fixed probe source changed')
+    return source
+
+
+def run_roles(roles=('verifier',), *, before_role=None):
     roles = tuple(roles)
     if not roles or len(roles) != len(set(roles)) or any(role not in ROLE_FILES for role in roles):
         raise RuntimeError('unsupported trial roles')
+    if before_role is not None and not callable(before_role):
+        raise RuntimeError('role guard invalid')
     for role in roles:
-        source = Path(__file__).with_name(ROLE_SOURCES[role])
-        if not source.is_file() or source.is_symlink():
-            raise RuntimeError('fixed probe source unavailable')
+        fixed_source(role)
     state = inspect()
     if state['State']['Running'] or state['HostConfig']['Memory'] != 8 * 1024**3 or state['HostConfig']['MemorySwap'] != 16 * 1024**3:
         raise RuntimeError('lab must be stopped at original resource limits')
@@ -92,7 +105,9 @@ def run_roles(roles=('verifier',)):
             for role in roles:
                 if violation.is_set():
                     raise RuntimeError('3 GiB memory floor breached')
-                source = Path(__file__).with_name(ROLE_SOURCES[role])
+                source = fixed_source(role)
+                if before_role is not None:
+                    before_role(role)
                 secret = '/data/etl-ai-p0-secrets/' + ROLE_FILES[role]
                 marker = (role.upper() + '_SELECT_PASS').encode()
                 # Read only the specifically authorized P0 trial role secret. It
@@ -101,9 +116,12 @@ def run_roles(roles=('verifier',)):
                                       "from pathlib import Path; import sys; sys.stdout.buffer.write(Path('" + secret + "').read_bytes())"])
                 password = credential.stdout.strip()
                 credential = None
-                if not 1 <= len(password) <= 128 or b'\n' in password or b'\r' in password:
-                    raise RuntimeError('trial credential format invalid')
                 try:
+                    if not 1 <= len(password) <= 128 or b'\n' in password or b'\r' in password:
+                        raise RuntimeError('trial credential format invalid')
+                    fixed_source(role)
+                    if before_role is not None:
+                        before_role(role)
                     result = subprocess.run([
                         'docker', 'run', '--rm', '-i', '--name', worker,
                         '--network', network, '--user', '10001:10001', '--read-only',

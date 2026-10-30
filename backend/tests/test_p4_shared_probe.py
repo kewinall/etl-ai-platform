@@ -13,8 +13,8 @@ probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 
 
-@pytest.mark.parametrize('fail_second', [False, True])
-def test_two_roles_share_one_lab_session_and_cleanup(monkeypatch, fail_second):
+@pytest.mark.parametrize('failure', [None, 'runner', 'guard'])
+def test_two_roles_share_one_lab_session_and_cleanup(monkeypatch, failure):
     calls = []
     state = {'running': False, 'memory': 8 * 1024**3, 'swap': 16 * 1024**3}
 
@@ -37,10 +37,10 @@ def test_two_roles_share_one_lab_session_and_cleanup(monkeypatch, fail_second):
         if args[:2] == ['docker', 'run']:
             assert kwargs['input'] == b'synthetic-only\n'
             role = 'runner' if any('P4RunnerProbe.java' in str(arg) for arg in args) else 'verifier'
-            return SimpleNamespace(returncode=1 if role == 'runner' and fail_second else 0,
-                                   stdout=(b'' if role == 'runner' and fail_second else
+            return SimpleNamespace(returncode=1 if role == 'runner' and failure == 'runner' else 0,
+                                   stdout=(b'' if role == 'runner' and failure == 'runner' else
                                            (role.upper() + '_SELECT_PASS').encode()),
-                                   stderr=b'Authentication failed' if role == 'runner' and fail_second else b'')
+                                   stderr=b'Authentication failed' if role == 'runner' and failure == 'runner' else b'')
         if args[:2] == ['docker', 'stop'] and args[-1] == probe.LAB:
             state['running'] = False
         if args[:2] == ['docker', 'update']:
@@ -63,14 +63,27 @@ def test_two_roles_share_one_lab_session_and_cleanup(monkeypatch, fail_second):
     monkeypatch.setattr(probe.shutil, 'disk_usage', lambda _path: SimpleNamespace(free=100 * 1024**3))
     monkeypatch.setattr(probe.threading, 'Thread', InertWatcher)
     monkeypatch.setattr(probe.subprocess, 'run', run)
-    if fail_second:
-        with pytest.raises(RuntimeError, match='isolated runner SELECT failed'):
-            probe.run_roles(('verifier', 'runner'))
+    guard_calls = []
+    def guard(role):
+        guard_calls.append(role)
+        if failure == 'guard' and role == 'runner' and guard_calls.count('runner') == 2:
+            raise RuntimeError('task revoked before credential delivery')
+    if failure:
+        message = ('task revoked' if failure == 'guard' else 'isolated runner SELECT failed')
+        with pytest.raises(RuntimeError, match=message):
+            probe.run_roles(('verifier', 'runner'), before_role=guard)
     else:
-        results = probe.run_roles(('verifier', 'runner'))
+        results = probe.run_roles(('verifier', 'runner'), before_role=guard)
         assert [results[role]['result'] for role in ('verifier', 'runner')] == [
             'VERIFIER_SELECT_PASS', 'RUNNER_SELECT_PASS']
         assert all(not item['credential_copy'] for item in results.values())
+        assert guard_calls == ['verifier', 'verifier', 'runner', 'runner']
     assert sum(args[:2] == ['docker', 'start'] for args in calls) == 1
-    assert sum(args[:2] == ['docker', 'run'] for args in calls) == 2
+    assert sum(args[:2] == ['docker', 'run'] for args in calls) == (1 if failure == 'guard' else 2)
     assert state == {'running': False, 'memory': 8 * 1024**3, 'swap': 16 * 1024**3}
+
+
+def test_changed_probe_source_rejected_before_lab_start(monkeypatch):
+    monkeypatch.setitem(probe.ROLE_SOURCE_DIGESTS, 'runner', '0' * 64)
+    with pytest.raises(RuntimeError, match='fixed probe source changed'):
+        probe.run_roles(('runner',))
