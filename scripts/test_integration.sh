@@ -37,7 +37,7 @@ done
 docker run --rm --name "$run_id-test" --network "$run_id" --memory 768m --user 10001:10001 \
     -v "$run_id-blobs:/tmp/artifacts" \
     -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
-    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_ai_queue.py tests/test_reviews.py tests/test_requirements_questions.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py tests/test_parser_dispatch.py tests/test_source_intakes.py tests/test_active_sources.py tests/test_design_versions.py tests/test_testsets.py tests/test_evaluation_receipts.py tests/test_design_reviews.py
+    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_ai_queue.py tests/test_ai_proposal_api.py tests/test_reviews.py tests/test_requirements_questions.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py tests/test_parser_dispatch.py tests/test_source_intakes.py tests/test_active_sources.py tests/test_design_versions.py tests/test_testsets.py tests/test_evaluation_receipts.py tests/test_design_reviews.py
 # Retain real receipts and two selection versions in a dedicated recovery schema.
 recovery_before=$(docker run --rm --network "$run_id" --memory 768m --user 10001:10001 \
     -v "$run_id-blobs:/tmp/artifacts" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
