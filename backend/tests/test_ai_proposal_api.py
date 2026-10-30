@@ -107,6 +107,12 @@ def test_candidate_is_read_only_and_becomes_stale(queue_project):
     assert candidate['usage'] == {'input_tokens':12,'output_tokens':8}
     assert candidate['blocking_reasons'] == []
     assert candidate['approval'] is False and candidate['execution'] is False
+    usage = user.get(path + '/usage')
+    assert usage.status_code == 200
+    assert usage.json()['requests'] == 1 and usage.json()['reported_usage'] == 1
+    assert usage.json()['token_totals']['input_tokens'] == 12
+    assert usage.json()['token_totals']['output_tokens'] == 8
+    assert usage.json()['token_totals']['total_tokens'] is None
     changed = user.post(path.split('/ai-proposals')[0] + '/revisions',
                         headers={'If-Match':'"2"'},
                         json={'spec':{'ai_data_policy':'SYNTHETIC',
@@ -115,3 +121,106 @@ def test_candidate_is_read_only_and_becomes_stale(queue_project):
     stale = user.get(path + '/' + str(task['id'])).json()
     assert 'REVISION_CHANGED' in stale['blocking_reasons']
     assert stale['proposal_digest'] == candidate['proposal_digest']
+
+
+def test_manual_retry_is_idempotent_bounded_and_preserves_input(queue_project):
+    _, user, _, path, data = setup(queue_project)
+    first = user.post(path, json=data, headers={'If-Match':'"2"'})
+    assert first.status_code == 201, first.text
+    first_id = first.json()['id']
+    claimed = queue.claim('AI', uuid4(), 'AI_PROPOSAL')
+    ai_proposals.fail(claimed['id'], claimed['worker_id'], claimed['epoch'],
+                      claimed['lease_token'], 'MODEL_AUTH_REQUIRED')
+    retry_path = path + '/' + first_id + '/retry'
+    payload = {'reason':'重新完成專用模型登入後人工重試',
+               'acknowledge_possible_usage':True}
+    key = str(uuid4())
+    headers = {'If-Match':'"2"', 'Idempotency-Key':key}
+    second = user.post(retry_path, json=payload, headers=headers)
+    assert second.status_code == 201, second.text
+    receipt = second.json()
+    assert receipt['retry_of'] == first_id and receipt['retry_generation'] == 1
+    assert user.post(retry_path, json=payload, headers=headers).json() == receipt
+    changed = user.post(retry_path, json={**payload,'reason':'不同重試理由已達十字'},
+                        headers=headers)
+    assert changed.status_code == 409
+    assert changed.json()['error']['code'] == 'IDEMPOTENCY_MISMATCH'
+    assert user.post(retry_path, json=payload,
+                     headers={**headers,'Idempotency-Key':str(uuid4())}).json()['error']['code'] == 'AI_RETRY_ALREADY_CREATED'
+    with connect() as conn:
+        original = conn.execute('SELECT * FROM ai_proposal_inputs WHERE task_id=%s',
+                                (UUID(first_id),)).fetchone()
+        child = conn.execute('SELECT * FROM ai_proposal_inputs WHERE task_id=%s',
+                             (UUID(receipt['id']),)).fetchone()
+        assert child['snapshot'] == original['snapshot']
+        assert child['input_digest'] == original['input_digest']
+        assert child['retry_of'] == UUID(first_id)
+        assert conn.execute("SELECT count(*) n FROM audit_events WHERE kind='ai_proposal_retry_requested'").fetchone()['n'] == 1
+    second_claim = queue.claim('AI', uuid4(), 'AI_PROPOSAL')
+    ai_proposals.fail(second_claim['id'], second_claim['worker_id'], second_claim['epoch'],
+                      second_claim['lease_token'], 'MODEL_INVOCATION_FAILED')
+    third = user.post(path + '/' + receipt['id'] + '/retry', json=payload,
+                      headers={'If-Match':'"2"','Idempotency-Key':str(uuid4())})
+    assert third.status_code == 201 and third.json()['retry_generation'] == 2
+    third_claim = queue.claim('AI', uuid4(), 'AI_PROPOSAL')
+    ai_proposals.fail(third_claim['id'], third_claim['worker_id'], third_claim['epoch'],
+                      third_claim['lease_token'], 'MODEL_TIMEOUT')
+    capped = user.post(path + '/' + third.json()['id'] + '/retry', json=payload,
+                       headers={'If-Match':'"2"','Idempotency-Key':str(uuid4())})
+    assert capped.status_code == 409 and capped.json()['error']['code'] == 'AI_RETRY_LIMIT'
+    usage = user.get(path + '/usage')
+    assert usage.status_code == 200
+    assert usage.json()['requests'] == 3 and usage.json()['failed'] == 3
+    assert usage.json()['unreported_usage'] == 3
+    assert usage.json()['token_totals']['input_tokens'] is None
+
+
+def test_retry_denies_unknown_stale_cross_project_and_unconfirmed_usage(queue_project):
+    owner, user, uid, path, data = setup(queue_project)
+    first = user.post(path, json=data, headers={'If-Match':'"2"'}).json()
+    retry_path = path + '/' + first['id'] + '/retry'
+    payload = {'reason':'已核對模型程序並確認人工重試',
+               'acknowledge_possible_usage':True}
+    headers = {'If-Match':'"2"','Idempotency-Key':str(uuid4())}
+    assert user.post(retry_path, json={**payload,'acknowledge_possible_usage':False},
+                     headers=headers).status_code == 422
+    assert owner.get(path + '/usage').status_code == 403
+    assert owner.post(retry_path, json=payload, headers=headers).status_code == 403
+    pending = user.post(retry_path, json=payload, headers=headers)
+    assert pending.status_code == 409 and pending.json()['error']['code'] == 'AI_RETRY_DENIED'
+    task = queue.claim('AI', uuid4(), 'AI_PROPOSAL')
+    with connect() as conn:
+        conn.execute("UPDATE queue_tasks SET heartbeat_at=now()-interval '61 seconds' WHERE id=%s",(task['id'],))
+    assert queue.claim('AI',uuid4(),'AI_PROPOSAL') is None
+    unknown = user.post(retry_path, json=payload, headers=headers)
+    assert unknown.status_code == 409 and unknown.json()['error']['code'] == 'AI_RETRY_DENIED'
+    second_project = owner.post('/api/projects', json={'name':'Retry isolation','owner_id':uid}).json()
+    job_id = path.split('/jobs/')[1].split('/')[0]
+    cross = user.post(f"/api/projects/{second_project['id']}/jobs/{job_id}/ai-proposals/{first['id']}/retry",
+                      json=payload,headers=headers)
+    assert cross.status_code == 404
+    assert user.get(path + '/usage').json()['unknown'] == 1
+
+
+def test_retry_rejects_old_revision_and_deterministic_failure(queue_project):
+    _, user, _, path, data = setup(queue_project)
+    first = user.post(path, json=data, headers={'If-Match':'"2"'}).json()
+    task = queue.claim('AI', uuid4(), 'AI_PROPOSAL')
+    ai_proposals.fail(task['id'],task['worker_id'],task['epoch'],task['lease_token'],
+                      'MODEL_INPUT_INVALID')
+    payload = {'reason':'確認輸入後再次要求模型分析', 'acknowledge_possible_usage':True}
+    headers = {'If-Match':'"2"','Idempotency-Key':str(uuid4())}
+    denied = user.post(path + '/' + first['id'] + '/retry', json=payload, headers=headers)
+    assert denied.status_code == 409 and denied.json()['error']['code'] == 'AI_RETRY_DENIED'
+    second = user.post(path, json=data, headers={'If-Match':'"2"'}).json()
+    second_task = queue.claim('AI', uuid4(), 'AI_PROPOSAL')
+    ai_proposals.fail(second_task['id'],second_task['worker_id'],second_task['epoch'],
+                      second_task['lease_token'],'MODEL_AUTH_REQUIRED')
+    changed = user.post(path.split('/ai-proposals')[0] + '/revisions',
+                        headers={'If-Match':'"2"'},
+                        json={'spec':{'ai_data_policy':'SYNTHETIC',
+                                      'requirements':'重新描述合成資料需求'}})
+    assert changed.status_code == 201
+    stale = user.post(path + '/' + second['id'] + '/retry', json=payload,
+                      headers={'If-Match':'"3"','Idempotency-Key':str(uuid4())})
+    assert stale.status_code == 409 and stale.json()['error']['code'] == 'AI_REVISION_CHANGED'

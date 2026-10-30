@@ -2001,6 +2001,22 @@
             ],
             "title": "Reconciliation"
           },
+          "retry_generation": {
+            "title": "Retry Generation",
+            "type": "integer"
+          },
+          "retry_of": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Of"
+          },
           "revision_id": {
             "format": "uuid",
             "title": "Revision Id",
@@ -2063,6 +2079,8 @@
           "summary",
           "usage",
           "failure_code",
+          "retry_of",
+          "retry_generation",
           "blocking_reasons",
           "approval",
           "execution",
@@ -2194,6 +2212,22 @@
             ],
             "title": "Proposal Digest"
           },
+          "retry_generation": {
+            "title": "Retry Generation",
+            "type": "integer"
+          },
+          "retry_of": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Of"
+          },
           "revision_id": {
             "format": "uuid",
             "title": "Revision Id",
@@ -2241,6 +2275,8 @@
           "summary",
           "usage",
           "failure_code",
+          "retry_of",
+          "retry_generation",
           "blocking_reasons",
           "approval",
           "execution"
@@ -2474,6 +2510,82 @@
           "acceptance"
         ],
         "title": "Requirement",
+        "type": "object"
+      },
+      "RetryInput": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledge_possible_usage": {
+            "const": true,
+            "title": "Acknowledge Possible Usage",
+            "type": "boolean"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 10,
+            "pattern": "\\S",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "acknowledge_possible_usage"
+        ],
+        "title": "RetryInput",
+        "type": "object"
+      },
+      "RetryReceipt": {
+        "properties": {
+          "environment_id": {
+            "format": "uuid",
+            "title": "Environment Id",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "input_digest": {
+            "title": "Input Digest",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "retry_generation": {
+            "title": "Retry Generation",
+            "type": "integer"
+          },
+          "retry_of": {
+            "format": "uuid",
+            "title": "Retry Of",
+            "type": "string"
+          },
+          "revision_id": {
+            "format": "uuid",
+            "title": "Revision Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "QUEUED",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision_id",
+          "environment_id",
+          "status",
+          "input_digest",
+          "model",
+          "retry_of",
+          "retry_generation"
+        ],
+        "title": "RetryReceipt",
         "type": "object"
       },
       "ReturnInput": {
@@ -3277,6 +3389,64 @@
           "digest"
         ],
         "title": "UploadInput",
+        "type": "object"
+      },
+      "UsageSummary": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "reported_usage": {
+            "title": "Reported Usage",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "succeeded": {
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "token_totals": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Token Totals",
+            "type": "object"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "unreported_usage": {
+            "title": "Unreported Usage",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests",
+          "succeeded",
+          "failed",
+          "unknown",
+          "reported_usage",
+          "unreported_usage",
+          "attempts",
+          "token_totals"
+        ],
+        "title": "UsageSummary",
         "type": "object"
       },
       "UserChange": {
@@ -7223,6 +7393,119 @@
         ]
       }
     },
+    "/api/projects/{project_id}/jobs/{job_id}/ai-proposals/usage": {
+      "get": {
+        "operationId": "usage_api_projects__project_id__jobs__job_id__ai_proposals_usage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          }
+        },
+        "summary": "Usage",
+        "tags": [
+          "ai-proposals"
+        ]
+      }
+    },
     "/api/projects/{project_id}/jobs/{job_id}/ai-proposals/{task_id}": {
       "get": {
         "operationId": "detail_api_projects__project_id__jobs__job_id__ai_proposals__task_id__get",
@@ -7341,6 +7624,171 @@
           }
         },
         "summary": "Detail",
+        "tags": [
+          "ai-proposals"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/jobs/{job_id}/ai-proposals/{task_id}/retry": {
+      "post": {
+        "operationId": "retry_api_projects__project_id__jobs__job_id__ai_proposals__task_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetryReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          }
+        },
+        "summary": "Retry",
         "tags": [
           "ai-proposals"
         ]

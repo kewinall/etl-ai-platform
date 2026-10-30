@@ -46,7 +46,8 @@ def enqueue(conn, actor, project_id, job_id, revision_id, environment_id, kind, 
     return public_task(row)
 
 
-def enqueue_proposal(conn, actor, project_id, job_id, revision_id, environment_id, request, model):
+def enqueue_proposal(conn, actor, project_id, job_id, revision_id, environment_id, request, model,
+                     retry_of=None, retry_generation=0):
     authorize(conn, actor, project_id, roles={'project_admin'})
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,80}', model):
         raise DomainError(409, 'MODEL_NOT_CONFIGURED', '尚未固定試用模型。')
@@ -65,8 +66,10 @@ def enqueue_proposal(conn, actor, project_id, job_id, revision_id, environment_i
     snapshot = request.model_dump(mode='json')
     fingerprint = digest(snapshot)
     conn.execute('''INSERT INTO ai_proposal_inputs(task_id,project_id,job_id,revision_id,created_by,
-        input_digest,model,snapshot) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)''',
-        (task['id'],project_id,job_id,revision_id,actor.id,fingerprint,model,Jsonb(snapshot)))
+        input_digest,model,snapshot,retry_of,retry_generation)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
+        (task['id'],project_id,job_id,revision_id,actor.id,fingerprint,model,Jsonb(snapshot),
+         retry_of,retry_generation))
     emit(conn,actor.id,project_id,'ai_proposal_requested',task['id'],
          {'job_id':str(job_id),'revision_id':str(revision_id),'input_digest':fingerprint})
     return {**task,'input_digest':fingerprint,'model':model}

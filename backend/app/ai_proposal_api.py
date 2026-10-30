@@ -17,11 +17,17 @@ from app.ai_gateway import (
 )
 from app.contracts import DomainError, digest
 from app.db import connect
+from app.events import emit
 
 router = APIRouter(prefix='/api/projects/{project_id}/jobs/{job_id}/ai-proposals',
                    tags=['ai-proposals'])
 Identity = Annotated[Actor, Depends(current_actor)]
 MODEL = 'gpt-6.1-sol'
+MANUAL_RETRYABLE = frozenset({
+    'MODEL_AUTH_REQUIRED', 'MODEL_NOT_CONFIGURED', 'DEDICATED_CODEX_HOME_REQUIRED',
+    'AI_PRIVATE_DIRECTORY_REQUIRED', 'MODEL_TIMEOUT', 'MODEL_INVOCATION_FAILED',
+    'MODEL_OUTPUT_INVALID',
+})
 
 
 class RequestProposal(BaseModel):
@@ -42,6 +48,17 @@ class RequestReceipt(BaseModel):
     model: str
 
 
+class RetryInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    reason: str = Field(min_length=10, max_length=500, pattern=r'\S')
+    acknowledge_possible_usage: Literal[True]
+
+
+class RetryReceipt(RequestReceipt):
+    retry_of: UUID
+    retry_generation: int
+
+
 class ProposalSummary(BaseModel):
     id: UUID
     revision_id: UUID
@@ -54,6 +71,8 @@ class ProposalSummary(BaseModel):
     summary: str | None
     usage: dict[str, int] | None
     failure_code: str | None
+    retry_of: UUID | None
+    retry_generation: int
     blocking_reasons: list[str]
     approval: Literal[False]
     execution: Literal[False]
@@ -69,6 +88,17 @@ class ProposalDetail(ProposalSummary):
     reconciliation: str | None
     snapshot: ProposalInput
     proposal: Proposal | None
+
+
+class UsageSummary(BaseModel):
+    requests: int
+    succeeded: int
+    failed: int
+    unknown: int
+    reported_usage: int
+    unreported_usage: int
+    attempts: int
+    token_totals: dict[str, int | None]
 
 
 def _request(conn, actor, project_id, job_id, data, if_match):
@@ -115,10 +145,59 @@ def submit(project_id: UUID, job_id: UUID, data: RequestProposal, actor: Identit
     return value
 
 
+def _retry(conn, actor, project_id, job_id, task_id, data, if_match):
+    queue.lock_control(conn)
+    current = service.job(conn, project_id, job_id, lock=True)
+    if if_match is None:
+        raise DomainError(428, 'IF_MATCH_REQUIRED', '重試 AI 提案必須附帶目前需求版本。')
+    if if_match != f'"{current["version"]}"':
+        raise DomainError(409, 'AI_REVISION_CHANGED', '需求版本已改變，請重新核對。')
+    previous = conn.execute('''SELECT q.status,q.revision_id,q.environment_id,
+        i.input_digest,i.model,i.snapshot,i.retry_generation,f.code failure_code
+        FROM queue_tasks q JOIN ai_proposal_inputs i ON i.task_id=q.id
+        LEFT JOIN ai_proposal_failures f ON f.task_id=q.id
+        WHERE q.project_id=%s AND q.job_id=%s AND q.id=%s AND q.purpose='AI_PROPOSAL'
+        FOR UPDATE OF q''', (project_id, job_id, task_id)).fetchone()
+    if not previous:
+        raise DomainError(404, 'AI_PROPOSAL_NOT_FOUND', '找不到此作業的 AI 提案。')
+    if previous['status'] != 'FAILED' or previous['failure_code'] not in MANUAL_RETRYABLE:
+        raise DomainError(409, 'AI_RETRY_DENIED', '只有已確認結束且可人工重試的失敗提案能重新排隊。')
+    if previous['retry_generation'] >= 2:
+        raise DomainError(409, 'AI_RETRY_LIMIT', '此提案已達兩次重試上限。')
+    if conn.execute('SELECT 1 FROM ai_proposal_inputs WHERE retry_of=%s', (task_id,)).fetchone():
+        raise DomainError(409, 'AI_RETRY_ALREADY_CREATED', '此失敗提案已有後續重試工作。')
+    if previous['revision_id'] != current['head_revision_id']:
+        raise DomainError(409, 'AI_REVISION_CHANGED', '需求版本已改變，請重新送出提案。')
+    if digest(previous['snapshot']) != previous['input_digest'] or previous['model'] != MODEL:
+        raise DomainError(409, 'AI_PROPOSAL_INTEGRITY', '原提案輸入或模型版本待核對。')
+    request = ProposalInput.model_validate(previous['snapshot'])
+    task = queue.enqueue_proposal(conn, actor, project_id, job_id, previous['revision_id'],
+        previous['environment_id'], request, previous['model'], task_id,
+        previous['retry_generation'] + 1)
+    emit(conn, actor.id, project_id, 'ai_proposal_retry_requested', task['id'],
+         {'retry_of':str(task_id), 'retry_generation':previous['retry_generation'] + 1,
+          'reason':data.reason, 'possible_usage_acknowledged':True})
+    return {**task, 'retry_of':task_id,
+            'retry_generation':previous['retry_generation'] + 1}, 201
+
+
+@router.post('/{task_id}/retry', status_code=201, response_model=RetryReceipt)
+def retry(project_id: UUID, job_id: UUID, task_id: UUID, data: RetryInput, actor: Identity,
+          if_match: Annotated[str | None, Header()]=None,
+          key: Annotated[str | None, Header(alias='Idempotency-Key')]=None):
+    payload = {'operation':'retry_ai_proposal','job_id':str(job_id),'task_id':str(task_id),
+               'if_match':if_match, **data.model_dump()}
+    value, _ = service.command(actor, project_id, key, payload,
+        lambda conn: _retry(conn, actor, project_id, job_id, task_id, data, if_match),
+        roles={'project_admin'})
+    return value
+
+
 def _detail(conn, project_id, job_id, task_id):
     row = conn.execute('''SELECT q.id,q.project_id,q.job_id,q.revision_id,q.environment_id,
         q.created_by,q.status,q.epoch,q.created_at,q.started_at,q.finished_at,q.reconciliation,
-        i.input_digest,i.model,i.snapshot,r.proposal_digest,r.proposal,r.usage,
+        i.input_digest,i.model,i.snapshot,i.retry_of,i.retry_generation,
+        r.proposal_digest,r.proposal,r.usage,
         r.proposal->>'summary' summary,f.code failure_code
         FROM queue_tasks q JOIN ai_proposal_inputs i ON i.task_id=q.id
         LEFT JOIN ai_proposal_results r ON r.task_id=q.id
@@ -147,7 +226,8 @@ def history(project_id: UUID, job_id: UUID, actor: Identity):
         authorize(conn, actor, project_id)
         current = service.job(conn, project_id, job_id)['head_revision_id']
         rows = conn.execute('''SELECT q.id,q.revision_id,q.status,q.created_at,q.finished_at,
-            i.model,i.input_digest,r.proposal_digest,r.proposal->>'summary' summary,
+            i.model,i.input_digest,i.retry_of,i.retry_generation,
+            r.proposal_digest,r.proposal->>'summary' summary,
             r.usage,f.code failure_code FROM queue_tasks q
             JOIN ai_proposal_inputs i ON i.task_id=q.id
             LEFT JOIN ai_proposal_results r ON r.task_id=q.id
@@ -159,6 +239,30 @@ def history(project_id: UUID, job_id: UUID, actor: Identity):
                  + (['RECONCILIATION_REQUIRED'] if row['status'] == 'UNKNOWN' else [])
                  + ([row['failure_code']] if row['failure_code'] else []),
                  'approval':False, 'execution':False} for row in rows]
+
+
+@router.get('/usage', response_model=UsageSummary)
+def usage(project_id: UUID, job_id: UUID, actor: Identity):
+    with connect() as conn:
+        authorize(conn, actor, project_id, roles={'project_admin'})
+        service.job(conn, project_id, job_id)
+        row = conn.execute('''SELECT count(*) requests,
+            count(*) FILTER (WHERE q.status='SUCCEEDED') succeeded,
+            count(*) FILTER (WHERE q.status='FAILED') failed,
+            count(*) FILTER (WHERE q.status='UNKNOWN') unknown,
+            count(*) FILTER (WHERE r.usage IS NOT NULL) reported_usage,
+            count(*) FILTER (WHERE r.usage IS NULL) unreported_usage,
+            coalesce(sum(q.epoch),0) attempts,
+            sum((r.usage->>'input_tokens')::bigint) input_tokens,
+            sum((r.usage->>'cached_input_tokens')::bigint) cached_input_tokens,
+            sum((r.usage->>'output_tokens')::bigint) output_tokens,
+            sum((r.usage->>'total_tokens')::bigint) total_tokens
+            FROM queue_tasks q JOIN ai_proposal_inputs i ON i.task_id=q.id
+            LEFT JOIN ai_proposal_results r ON r.task_id=q.id
+            WHERE q.project_id=%s AND q.job_id=%s AND q.purpose='AI_PROPOSAL' ''',
+            (project_id, job_id)).fetchone()
+        return {**row, 'token_totals':{name:row[name] for name in (
+            'input_tokens','cached_input_tokens','output_tokens','total_tokens')}}
 
 
 @router.get('/{task_id}', response_model=ProposalDetail)
