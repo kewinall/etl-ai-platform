@@ -63,7 +63,7 @@ def resource_gate():
     active = run('docker', 'ps', '-q', '--filter', 'label=etl.ai.p4.sandbox=true').splitlines()
     if available - (len(active) + 1) * MEMORY_BYTES < 3 * 1024**3:
         raise RuntimeError('projected memory headroom below 3 GiB')
-    if shutil.disk_usage(ROOT.parent).free < 20 * 1024**3:
+    if shutil.disk_usage(ROOT.parents[1]).free < 20 * 1024**3:
         raise RuntimeError('disk headroom below 20 GiB')
 
 

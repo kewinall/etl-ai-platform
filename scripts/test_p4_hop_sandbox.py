@@ -1,8 +1,11 @@
 """Real Docker isolation and lease-fencing probe for the fixed P0 Hop image."""
 import json
 import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+import hop_sandbox
 from hop_sandbox import IMAGE_ID, launch, observe, stop
 
 
@@ -15,6 +18,14 @@ def main():
     records = []
     passed = False
     try:
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as checkout:
+            original_root = hop_sandbox.ROOT
+            try:
+                hop_sandbox.ROOT = Path(checkout) / '.state' / 'hop-sandbox'
+                hop_sandbox.resource_gate()
+                assert not hop_sandbox.ROOT.parent.exists()
+            finally:
+                hop_sandbox.ROOT = original_root
         for project, run_id in ((project_a, run_a), (project_b, run_b)):
             row = launch(project, run_id, 120)
             records.append(row)
