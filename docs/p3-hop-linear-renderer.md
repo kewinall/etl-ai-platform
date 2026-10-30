@@ -4,4 +4,4 @@
 
 驗證入口：`make test-hop-linear`。CSV 案例依 `FILTER → SELECT → SORT → CAST → FILTER → SORT` 順序，三列來源篩為兩列後反序，逐欄比對六型別 20 組 CAST 的 P2 oracle。XLSX 案例驗證型別 SELECT、FILTER 與 SORT，四列來源留下三列，逐欄核對日期、時區、精確小數、空字串與字面 `\\N`。另測 SELECT 同欄複製成兩欄，以及 CAST 整數溢位在組合鏈的 Hop 非零退出、來源 digest 不符在 Hop 啟動前拒絕。固定 Hop 2.12 容器無網路、唯讀、輸出 tmpfs，沒有 DB metadata 或 Docker socket。
 
-此批仍是內部受控合成驗證。產品 `capability_compiler.render()`、`renderer_ready`、`execution_ready` 保持關閉。P3-05 尚須完成可受審候選產物與真實來源版本／原檔的不可變綁定，以及產品入口的權限與生命週期驗收；通過後才能進入 P3-06。P3-07 另負責將候選成果與設計修訂持久綁定。
+此批仍是內部受控合成驗證。產品 `capability_compiler.render()`、`renderer_ready`、`execution_ready` 保持關閉。原始 P3-05 任務另要求受控 APPEND 輸出範本，由 P3-05m 補足；候選成果的完整檢查、持久化與設計修訂綁定屬 P3-07。P3-06 依原任務順序處理聚合、去重與 JOIN。
