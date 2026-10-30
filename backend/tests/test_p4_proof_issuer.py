@@ -27,10 +27,11 @@ def test_proof_issued_only_after_both_fixed_role_probes_and_scoped_recheck(monke
     calls = []
     monkeypatch.setattr(issuer.credentials, 'lookup', lambda *_: dict(row))
 
-    def role_probe(role):
-        calls.append(role)
-        return {'result': role.upper() + '_SELECT_PASS',
-                'role': issuer.credentials.ROLES[role], 'image': issuer.probe.IMAGE}
+    def role_probe(roles):
+        calls.extend(roles)
+        return {role: {'result': role.upper() + '_SELECT_PASS',
+                       'role': issuer.credentials.ROLES[role], 'image': issuer.probe.IMAGE}
+                for role in roles}
 
     def fake_run(args, **_):
         calls.append(args)
@@ -45,7 +46,7 @@ def test_proof_issued_only_after_both_fixed_role_probes_and_scoped_recheck(monke
         return subprocess.CompletedProcess(args, 0,
                                            stdout=proof_id + '\nINSERT 0 1\n')
 
-    monkeypatch.setattr(issuer.probe, 'run', role_probe)
+    monkeypatch.setattr(issuer.probe, 'run_roles', role_probe)
     monkeypatch.setattr(issuer.subprocess, 'run', fake_run)
     result = issuer.issue(row['project_id'], row['environment_id'], row['id'])
     assert result['result'] == 'P4_TWO_ROLE_PROOF_ISSUED'
@@ -61,14 +62,16 @@ def test_proof_refuses_stale_or_failed_role_without_database_insert(monkeypatch)
         return {**row, 'version': 2} if len(observed) > 1 else dict(row)
 
     monkeypatch.setattr(issuer.credentials, 'lookup', changed_lookup)
-    monkeypatch.setattr(issuer.probe, 'run', lambda role: {
-        'result': role.upper() + '_SELECT_PASS',
-        'role': issuer.credentials.ROLES[role], 'image': issuer.probe.IMAGE})
+    monkeypatch.setattr(issuer.probe, 'run_roles', lambda roles: {
+        role: {'result': role.upper() + '_SELECT_PASS',
+               'role': issuer.credentials.ROLES[role], 'image': issuer.probe.IMAGE}
+        for role in roles})
     monkeypatch.setattr(issuer.subprocess, 'run', lambda *_args, **_kwargs: pytest.fail(
         'stale proof must not reach database insert'))
     with pytest.raises(RuntimeError, match='changed during proof'):
         issuer.issue(row['project_id'], row['environment_id'], row['id'])
     monkeypatch.setattr(issuer.credentials, 'lookup', lambda *_: dict(row))
-    monkeypatch.setattr(issuer.probe, 'run', lambda _role: {'result': 'FAILED'})
+    monkeypatch.setattr(issuer.probe, 'run_roles', lambda roles: {
+        role: {'result': 'FAILED'} for role in roles})
     with pytest.raises(RuntimeError, match='role probe did not pass'):
         issuer.issue(row['project_id'], row['environment_id'], row['id'])

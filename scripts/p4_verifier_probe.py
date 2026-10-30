@@ -30,14 +30,14 @@ def inspect():
     return json.loads(command(['docker', 'inspect', LAB]).stdout)[0]
 
 
-def run(role='verifier'):
-    if role not in ROLE_FILES:
-        raise RuntimeError('unsupported trial role')
-    source = Path(__file__).with_name(ROLE_SOURCES[role])
-    secret = '/data/etl-ai-p0-secrets/' + ROLE_FILES[role]
-    marker = (role.upper() + '_SELECT_PASS').encode()
-    if not source.is_file() or source.is_symlink():
-        raise RuntimeError('fixed probe source unavailable')
+def run_roles(roles=('verifier',)):
+    roles = tuple(roles)
+    if not roles or len(roles) != len(set(roles)) or any(role not in ROLE_FILES for role in roles):
+        raise RuntimeError('unsupported trial roles')
+    for role in roles:
+        source = Path(__file__).with_name(ROLE_SOURCES[role])
+        if not source.is_file() or source.is_symlink():
+            raise RuntimeError('fixed probe source unavailable')
     state = inspect()
     if state['State']['Running'] or state['HostConfig']['Memory'] != 8 * 1024**3 or state['HostConfig']['MemorySwap'] != 16 * 1024**3:
         raise RuntimeError('lab must be stopped at original resource limits')
@@ -85,49 +85,63 @@ def run(role='verifier'):
             time.sleep(1)
         if not ready:
             raise RuntimeError('Vertica lab health check did not pass')
-        # Read only the specifically authorized P0 trial role secret. It is never printed,
-        # written to disk, passed in argv/env, or exposed to the application/API.
-        credential = command(['docker', 'exec', LAB, 'python3', '-c',
-                              "from pathlib import Path; import sys; sys.stdout.buffer.write(Path('" + secret + "').read_bytes())"])
-        password = credential.stdout.strip()
-        if not 1 <= len(password) <= 128 or b'\n' in password or b'\r' in password:
-            raise RuntimeError('verifier credential format invalid')
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
+        results = {}
         try:
-            result = subprocess.run([
-                'docker', 'run', '--rm', '-i', '--name', worker,
-                '--network', network, '--user', '10001:10001', '--read-only',
-                '--memory', '512m', '--memory-swap', '512m', '--cpus', '1',
-                '--pids-limit', '128', '--cap-drop', 'ALL',
-                '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
-                '--mount', f'type=bind,source={source},target=/probe/{source.name},readonly',
-                '--entrypoint', 'java', IMAGE, '-Xmx192m', '-Duser.home=/tmp', '-Djava.net.preferIPv4Stack=true',
-                '-cp', '/opt/hop/lib/jdbc/vertica-jdbc.jar', '/probe/' + source.name],
-                input=password + b'\n', capture_output=True, timeout=120, check=False)
+            for role in roles:
+                if violation.is_set():
+                    raise RuntimeError('3 GiB memory floor breached')
+                source = Path(__file__).with_name(ROLE_SOURCES[role])
+                secret = '/data/etl-ai-p0-secrets/' + ROLE_FILES[role]
+                marker = (role.upper() + '_SELECT_PASS').encode()
+                # Read only the specifically authorized P0 trial role secret. It
+                # stays in host memory and is passed to one worker through stdin.
+                credential = command(['docker', 'exec', LAB, 'python3', '-c',
+                                      "from pathlib import Path; import sys; sys.stdout.buffer.write(Path('" + secret + "').read_bytes())"])
+                password = credential.stdout.strip()
+                credential = None
+                if not 1 <= len(password) <= 128 or b'\n' in password or b'\r' in password:
+                    raise RuntimeError('trial credential format invalid')
+                try:
+                    result = subprocess.run([
+                        'docker', 'run', '--rm', '-i', '--name', worker,
+                        '--network', network, '--user', '10001:10001', '--read-only',
+                        '--memory', '512m', '--memory-swap', '512m', '--cpus', '1',
+                        '--pids-limit', '128', '--cap-drop', 'ALL',
+                        '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
+                        '--mount', f'type=bind,source={source},target=/probe/{source.name},readonly',
+                        '--entrypoint', 'java', IMAGE, '-Xmx192m', '-Duser.home=/tmp', '-Djava.net.preferIPv4Stack=true',
+                        '-cp', '/opt/hop/lib/jdbc/vertica-jdbc.jar', '/probe/' + source.name],
+                        input=password + b'\n', capture_output=True, timeout=120, check=False)
+                finally:
+                    password = b''
+                if violation.is_set():
+                    raise RuntimeError('3 GiB memory floor breached')
+                if result.returncode != 0 or result.stdout.strip() != marker:
+                    diagnostics = result.stderr + result.stdout
+                    categories = {
+                        'java_source': b'error: ', 'java_class': b'ClassNotFoundException',
+                        'network': b'Connection refused', 'dns': b'UnknownHostException',
+                        'authentication': b'Authentication failed', 'permission': b'Permission denied',
+                        'read_only': b'read-only', 'sql': b'Exception',
+                    }
+                    category = next((name for name, item in categories.items() if item in diagnostics), 'unknown')
+                    hints = {name: item in diagnostics for name, item in {
+                        'loopback': b'127.0.0.1', 'lab_name': b'vertica-lab',
+                        'ipv6': b'IPv6', 'jdbc': b'Vertica', 'timeout': b'timed out'}.items()}
+                    raise RuntimeError(f'isolated {role} SELECT failed ({category}, exit={result.returncode}, hints={hints}); output withheld')
+                results[role] = {'result': marker.decode(), 'role': ROLE_FILES[role],
+                                 'endpoint': 'vertica-lab:5433/AIServer', 'image': IMAGE,
+                                 'network': 'private internal', 'credential_copy': False}
         finally:
             stop_watch.set()
             watcher.join(timeout=3)
-            password = b''
         if violation.is_set():
             raise RuntimeError('3 GiB memory floor breached')
-        if result.returncode != 0 or result.stdout.strip() != marker:
-            diagnostics = result.stderr + result.stdout
-            categories = {
-                'java_source': b'error: ', 'java_class': b'ClassNotFoundException',
-                'network': b'Connection refused', 'dns': b'UnknownHostException',
-                'authentication': b'Authentication failed', 'permission': b'Permission denied',
-                'read_only': b'read-only', 'sql': b'Exception',
-            }
-            category = next((name for name, marker in categories.items() if marker in diagnostics), 'unknown')
-            hints = {name: marker in diagnostics for name, marker in {
-                'loopback': b'127.0.0.1', 'lab_name': b'vertica-lab',
-                'ipv6': b'IPv6', 'jdbc': b'Vertica', 'timeout': b'timed out'}.items()}
-            raise RuntimeError(f'isolated verifier SELECT failed ({category}, exit={result.returncode}, hints={hints}); output withheld')
-        return {'result': marker.decode(), 'role': ROLE_FILES[role],
-                'endpoint': 'vertica-lab:5433/AIServer', 'image': IMAGE,
-                'network': 'private internal', 'minimum_available_gib': round(minimum / 1024**2, 2),
-                'credential_copy': False}
+        for item in results.values():
+            item['minimum_available_gib'] = round(minimum / 1024**2, 2)
+        return results
     finally:
         stop_watch.set()
         subprocess.run(['docker', 'stop', '--time', '1', worker], check=False, capture_output=True)
@@ -144,6 +158,10 @@ def run(role='verifier'):
                 final['HostConfig']['Memory'] != 8 * 1024**3 or
                 final['HostConfig']['MemorySwap'] != 16 * 1024**3 or leftover.returncode == 0):
             raise RuntimeError('P4 lab cleanup verification failed')
+
+
+def run(role='verifier'):
+    return run_roles((role,))[role]
 
 
 if __name__ == '__main__':

@@ -16,11 +16,13 @@ def issue(project_id, environment_id, connection_id):
             original['credential_source'] != 'STAGED_HOST' or
             original['database_name'] != 'AIServer'):
         raise RuntimeError('trial connection is not eligible for P0 proof')
+    observations = probe.run_roles(('verifier', 'runner'))
     for role in ('verifier', 'runner'):
-        observed = probe.run(role)
-        if (observed['result'] != role.upper() + '_SELECT_PASS' or
-                observed['role'] != credentials.ROLES[role] or
-                observed['image'] != probe.IMAGE):
+        observed = observations.get(role)
+        if (not isinstance(observed, dict) or
+                observed.get('result') != role.upper() + '_SELECT_PASS' or
+                observed.get('role') != credentials.ROLES[role] or
+                observed.get('image') != probe.IMAGE):
             raise RuntimeError('role probe did not pass')
     current = credentials.lookup(project_id, environment_id, connection_id)
     stable = ('project_id', 'environment_id', 'id', 'secret_id', 'version',
