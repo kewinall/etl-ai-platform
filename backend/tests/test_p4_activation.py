@@ -6,8 +6,9 @@ from app.db import connect
 from app.p4_connection_api import PROBE_IMAGE_DIGEST
 from psycopg import Error
 from test_auth import admin, auth_env, create_user
+from test_queue import add, queue_project
 
-__all__ = ['admin', 'auth_env']
+__all__ = ['admin', 'auth_env', 'queue_project']
 pytestmark = pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),
                                 reason='PostgreSQL required')
 
@@ -101,3 +102,31 @@ def test_proof_cannot_be_changed_or_reused_after_revoke(admin):
         'Idempotency-Key': 'revoke', 'If-Match': '"2"'}).status_code == 200
     assert owner.post(route, json={}, headers={
         'Idempotency-Key': 'reactivate', 'If-Match': '"3"'}).json()['error']['code'] == 'CONNECTION_ACTIVATION_DENIED'
+
+
+def test_p4_task_scope_and_purpose_are_constrained_without_public_dispatch(queue_project):
+    _, operator, _, base, payload = queue_project
+    route = base + f'/environments/{payload["environment_id"]}/connections'
+    connection = operator.post(route, json={'connection_ref': 'trial',
+                                            'database_name': 'AIServer'}).json()
+    task_id = add(operator, base, {**payload, 'kind': 'HOP'})
+    assert operator.post(base + '/queue', json={**payload, 'kind': 'HOP',
+                                               'purpose': 'P4_EXECUTION'}).status_code == 422
+    with connect() as conn:
+        with pytest.raises(Error):
+            conn.execute('UPDATE queue_tasks SET connection_id=%s WHERE id=%s',
+                         (UUID(connection['id']), UUID(task_id)))
+        conn.rollback()
+        with pytest.raises(Error):
+            conn.execute("UPDATE queue_tasks SET purpose='P4_EXECUTION' WHERE id=%s",
+                         (UUID(task_id),))
+        conn.rollback()
+        with pytest.raises(Error):
+            conn.execute('''UPDATE queue_tasks SET purpose='P4_EXECUTION',connection_id=%s
+                WHERE id=%s''', (uuid4(), UUID(task_id)))
+        conn.rollback()
+        row = conn.execute('''UPDATE queue_tasks SET purpose='P4_EXECUTION',connection_id=%s
+            WHERE id=%s RETURNING purpose,kind,connection_id''',
+            (UUID(connection['id']), UUID(task_id))).fetchone()
+        assert row == {'purpose': 'P4_EXECUTION', 'kind': 'HOP',
+                       'connection_id': UUID(connection['id'])}

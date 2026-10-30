@@ -1,9 +1,11 @@
+import hashlib
 import importlib.util
 import json
 import os
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -100,3 +102,51 @@ def test_p0_lab_source_uses_scoped_metadata_gate_without_copy(monkeypatch):
         RuntimeError('P0 trial lab is not running')))
     with pytest.raises(RuntimeError, match='not running'):
         gate.check(row['project_id'], row['environment_id'], row['id'], str(uuid4()))
+
+
+def test_task_binding_derives_actor_and_requires_live_p4_lease(monkeypatch):
+    task_id, worker_id = str(uuid4()), str(uuid4())
+    row = {'task_id': task_id, 'project_id': str(uuid4()),
+           'environment_id': str(uuid4()), 'connection_id': str(uuid4()),
+           'actor_id': str(uuid4()), 'epoch': 3}
+    expected_digest = hashlib.sha256(('x' * 40).encode()).hexdigest()
+    statements = []
+
+    def fake_run(args, **_kwargs):
+        if args[:2] == ['docker', 'compose']:
+            return SimpleNamespace(stdout='trial-db')
+        assert args[:4] == ['docker', 'exec', 'trial-db', 'psql']
+        statement = args[args.index('-c') + 1]
+        statements.append(statement)
+        return SimpleNamespace(stdout=json.dumps(row) if expected_digest in statement else '')
+
+    monkeypatch.setattr(gate.subprocess, 'run', fake_run)
+    assert gate.task_binding(task_id, worker_id, 3, 'x' * 40) == row
+    statement = statements[0]
+    for invariant in ("NOT q.paused", "t.kind='HOP'", "t.purpose='P4_EXECUTION'",
+                      "t.status='RUNNING'", "t.connection_id IS NOT NULL",
+                      "t.heartbeat_at>now()-interval '20 seconds'", expected_digest):
+        assert invariant in statement
+    with pytest.raises(RuntimeError, match='lease not current'):
+        gate.task_binding(task_id, worker_id, 3, 'y' * 40)
+    with pytest.raises(RuntimeError, match='invalid task epoch'):
+        gate.task_binding(task_id, worker_id, 0, 'x' * 40)
+
+
+def test_task_check_rejects_binding_change_during_gate(monkeypatch):
+    binding = {'task_id': str(uuid4()), 'project_id': str(uuid4()),
+               'environment_id': str(uuid4()), 'connection_id': str(uuid4()),
+               'actor_id': str(uuid4()), 'epoch': 1}
+    observed = []
+    monkeypatch.setattr(gate, 'task_binding', lambda *_: binding)
+    monkeypatch.setattr(gate, 'check', lambda *args: observed.append(args) or
+                        {'result': 'P4_CONNECTION_GATE_PASS', 'write_authorized': False})
+    result = gate.check_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)
+    assert result['result'] == 'P4_TASK_BOUND_CHECK_PASS'
+    assert result['write_authorized'] is False
+    assert observed == [(binding['project_id'], binding['environment_id'],
+                         binding['connection_id'], binding['actor_id'])]
+    calls = iter((binding, {**binding, 'actor_id': str(uuid4())}))
+    monkeypatch.setattr(gate, 'task_binding', lambda *_: next(calls))
+    with pytest.raises(RuntimeError, match='changed during check'):
+        gate.check_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)

@@ -4,6 +4,7 @@ This check does not dispatch work or expose credentials. The future P4 worker
 must invoke it immediately before each attempt, then fence the actual writer.
 """
 import argparse
+import hashlib
 import json
 import os
 import stat
@@ -35,6 +36,43 @@ def execute_grant(project_id, environment_id, actor_id):
         ['docker', 'exec', db_id, 'psql', '-X', '-A', '-t', '-U', 'etl_ai',
          '-d', 'etl_ai', '-c', query], check=True, capture_output=True, text=True)
     return result.stdout.strip() == 't'
+
+
+def task_binding(task_id, worker_id, epoch, lease_token):
+    """Derive scope and actor from one live P4 task; never accept actor from CLI."""
+    task_id, worker_id = map(credentials.identity, (task_id, worker_id))
+    if not isinstance(epoch, int) or epoch < 1:
+        raise RuntimeError('invalid task epoch')
+    if not isinstance(lease_token, str) or not 32 <= len(lease_token) <= 256 or '\n' in lease_token:
+        raise RuntimeError('invalid task lease')
+    lease_digest = hashlib.sha256(lease_token.encode()).hexdigest()
+    root = Path(__file__).resolve().parents[1]
+    db_id = subprocess.run(
+        ['docker', 'compose', '-p', 'etl-ai-trial', '-f', str(root / 'compose.yaml'),
+         'ps', '-q', 'db'], check=True, capture_output=True, text=True).stdout.strip()
+    if not db_id:
+        raise RuntimeError('trial database unavailable')
+    query = ("SELECT json_build_object('task_id',t.id,'project_id',t.project_id,"
+             "'environment_id',t.environment_id,'connection_id',t.connection_id,"
+             "'actor_id',t.created_by,'epoch',t.epoch) FROM queue_tasks t "
+             "JOIN queue_control q ON q.singleton WHERE NOT q.paused "
+             "AND t.id='" + task_id + "' AND t.worker_id='" + worker_id +
+             "' AND t.epoch=" + str(epoch) + " AND t.lease_digest='" + lease_digest +
+             "' AND t.kind='HOP' AND t.purpose='P4_EXECUTION' "
+             "AND t.status='RUNNING' AND t.connection_id IS NOT NULL "
+             "AND t.heartbeat_at>now()-interval '20 seconds'")
+    result = subprocess.run(
+        ['docker', 'exec', db_id, 'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
+         '-U', 'etl_ai', '-d', 'etl_ai', '-c', query],
+        check=True, capture_output=True, text=True)
+    if not result.stdout.strip():
+        raise RuntimeError('P4 task lease not current')
+    row = json.loads(result.stdout)
+    if (row['task_id'] != task_id or row['epoch'] != epoch or
+            any(not row.get(key) for key in ('project_id','environment_id',
+                                             'connection_id','actor_id'))):
+        raise RuntimeError('P4 task binding invalid')
+    return row
 
 
 def credential_present(row, role):
@@ -101,20 +139,33 @@ def check(project_id, environment_id, connection_id, actor_id):
     else:
         raise RuntimeError('unknown credential source')
     return {'result': 'P4_CONNECTION_GATE_PASS', 'project_id': str(row['project_id']),
-            'environment_id': str(row['environment_id']), 'connection_id': str(row['id'])}
+            'environment_id': str(row['environment_id']), 'connection_id': str(row['id']),
+            'write_authorized': False}
+
+
+def check_task(task_id, worker_id, epoch, lease_token):
+    binding = task_binding(task_id, worker_id, epoch, lease_token)
+    result = check(binding['project_id'], binding['environment_id'],
+                   binding['connection_id'], binding['actor_id'])
+    # A revoke, pause, or worker fence during the connection check must fail.
+    if task_binding(task_id, worker_id, epoch, lease_token) != binding:
+        raise RuntimeError('P4 task changed during check')
+    return {**result, 'result': 'P4_TASK_BOUND_CHECK_PASS',
+            'task_id': binding['task_id'], 'epoch': epoch}
 
 
 def main():
-    parser = argparse.ArgumentParser(description='P4 trial pre-write gate (no dispatch)')
-    parser.add_argument('--project-id', required=True)
-    parser.add_argument('--environment-id', required=True)
-    parser.add_argument('--connection-id', required=True)
-    parser.add_argument('--actor-id', required=True)
+    parser = argparse.ArgumentParser(description='P4 trial task-bound pre-write check (no grant)')
+    parser.add_argument('--task-id', required=True)
+    parser.add_argument('--worker-id', required=True)
+    parser.add_argument('--epoch', required=True, type=int)
     args = parser.parse_args()
     try:
-        print(json.dumps(check(args.project_id, args.environment_id,
-                               args.connection_id, args.actor_id)))
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        lease_token = sys.stdin.readline(257).rstrip('\n')
+        print(json.dumps(check_task(args.task_id, args.worker_id,
+                                    args.epoch, lease_token)))
+    except (OSError, ValueError, KeyError, RuntimeError,
+            subprocess.SubprocessError) as error:
         print('P4 connection gate refused: ' + str(error), file=sys.stderr)
         raise SystemExit(1) from None
 
