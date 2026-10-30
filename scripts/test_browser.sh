@@ -63,6 +63,7 @@ export NODE_PATH="${ETL_AI_NODE_MODULES:-/home/homeadmin/.cache/codex-runtimes/c
 case "${ETL_AI_BROWSER_SCENARIO:-core}" in
     capacity) node scripts/browser_capacity.cjs ;;
     p3) node scripts/browser_p3.cjs ;;
+    p4-connections) node scripts/browser_p4_connections.cjs ;;
     core) python3 scripts/browser_fixtures.py "$state"; node scripts/browser_acceptance.cjs ;;
     *) echo 'unknown browser acceptance scenario' >&2; exit 2 ;;
 esac

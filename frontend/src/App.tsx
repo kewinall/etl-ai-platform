@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type Context, type Environment, type Project, type Session } from './api'
 import { Auth } from './Auth'
+import { Connections } from './Connections'
 import { Jobs, type Buffer } from './Jobs'
 import { Admin, Settings } from './Management'
 import { Notifications, Operations } from './Operations'
@@ -57,7 +58,10 @@ function Portal({ session, active, onLogout }: { session: Session; active: boole
   useEffect(() => { setContext(null); setEnvironments([]); setEnvironment(''); if (active && project) void refreshContext().catch(a.setError) }, [project])
   useEffect(() => { if (active && project) void refreshContext().catch(a.setError) }, [active])
   const env = environments.find(e => e.id === environment)
-  const nav = [['jobs', '作業與修訂'], ['reviews', '審核中心'], ['todos', '待辦事項'], ['operations', '工作佇列'], ['notifications', '站內通知'], ...(context?.roles.includes('project_admin') ? [['settings', '成員與環境']] : []), ...(session.user.is_admin ? [['admin', '平台管理']] : [])]
+  const canViewConnections = !!context && (context.roles.includes('project_admin') ||
+    (context.roles.includes('operator') && context.grants.some(g => g.user_id === session.user.id &&
+      g.environment_id === environment && g.actions.includes('execute'))))
+  const nav = [['jobs', '作業與修訂'], ['reviews', '審核中心'], ['todos', '待辦事項'], ['operations', '工作佇列'], ['notifications', '站內通知'], ...(canViewConnections ? [['connections', '環境連線']] : []), ...(context?.roles.includes('project_admin') ? [['settings', '成員與環境']] : []), ...(session.user.is_admin ? [['admin', '平台管理']] : [])]
   return <><a className="skip" href="#workspace-main">跳至主要內容</a><header className="topbar"><div className="brand">ETL AI Platform<small>需求到交付，每一步有據可查</small></div><div className="userbar"><span className="badge">{session.mode} 試用</span><span>{session.user.username}</span><button disabled={a.busy} onClick={() => void a.run(async () => { await api('/auth/logout', 'POST', {}); onLogout() })}>登出</button></div></header>
     <div className="layout"><aside className="sidebar"><Field label="目前專案"><select value={project} onChange={e => { setProject(e.target.value); setTab('jobs') }}><option value="">選擇專案</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
       <Field label="目前環境"><select value={environment} onChange={e => setEnvironment(e.target.value)}><option value="">選擇環境</option>{environments.map(e => <option key={e.id} value={e.id}>{e.name} · {e.mode}</option>)}</select></Field>
@@ -70,6 +74,7 @@ function Portal({ session, active, onLogout }: { session: Session; active: boole
         {tab === 'todos' && <Todos base={base} context={context} environment={env} user={session.user} active={active} onReview={() => setTab('reviews')}/>}
         {tab === 'operations' && <Operations base={base} context={context} environment={env} user={session.user} active={active}/>}
         {tab === 'notifications' && <Notifications base={base} active={active}/>}
+        {tab === 'connections' && canViewConnections && <Connections key={base + ':' + environment} base={base} environment={env} editable={context.roles.includes('project_admin')} active={active}/>}
         {tab === 'settings' && context.roles.includes('project_admin') && <Settings base={base} context={context} environments={environments} active={active} onDone={refreshContext}/>}
       </div>}
     </main></div></>
