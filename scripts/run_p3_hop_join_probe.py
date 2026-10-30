@@ -61,23 +61,25 @@ if result.returncode:
 output = Path(f'/results/{name}.csv')
 with output.open(encoding='utf-8', newline='') as stream:
     rows = list(csv.reader(stream))
-header = ['c_customer_id', 'c_region', 'c_amount', 'r_region', 'r_label']
+header = ['c_customer_id', 'c_region', 'c_amount', 'r_region', 'r_label',
+          manifest['trace_fields']['left'], manifest['trace_fields']['right']]
 normal = [
-    ['C1', 'A', '1.00', 'A', 'Alpha'],
-    ['C2', 'A', '2.00', 'A', 'Alpha'],
-    ['C3', 'B', '3.00', 'B', 'Beta'],
-    ['C4', '__P3_NULL__', '4.00', '__P3_NULL__', '__P3_NULL__'],
-    ['C5', 'Z', '5.00', '__P3_NULL__', '__P3_NULL__'],
+    ['C1', 'A', '1.00', 'A', 'Alpha', '0', '0'],
+    ['C2', 'A', '2.00', 'A', 'Alpha', '1', '0'],
+    ['C3', 'B', '3.00', 'B', 'Beta', '2', '1'],
+    ['C4', '__P3_NULL__', '4.00', '__P3_NULL__', '__P3_NULL__', '3', '__P3_NULL__'],
+    ['C5', 'Z', '5.00', '__P3_NULL__', '__P3_NULL__', '4', '__P3_NULL__'],
 ]
 expected = {
     'many_to_one': normal,
-    'one_to_many': [['C1', 'A', '1.00', 'A', 'Alpha'],
-                    ['C1', 'A', '1.00', 'A', 'Alternate'],
-                    ['C3', 'B', '3.00', 'B', 'Beta']],
-    'one_to_one': [['C1', 'A', '1.00', 'A', 'Alpha'],
-                   ['C3', 'B', '3.00', 'B', 'Beta']],
+    'one_to_many': [['C1', 'A', '1.00', 'A', 'Alpha', '0', '0'],
+                    ['C1', 'A', '1.00', 'A', 'Alternate', '0', '1'],
+                    ['C3', 'B', '3.00', 'B', 'Beta', '1', '2']],
+    'one_to_one': [['C1', 'A', '1.00', 'A', 'Alpha', '0', '0'],
+                   ['C3', 'B', '3.00', 'B', 'Beta', '1', '1']],
     'left_empty': [],
-    'right_empty': [[row[0], row[1], row[2], '__P3_NULL__', '__P3_NULL__']
+    'right_empty': [[row[0], row[1], row[2], '__P3_NULL__', '__P3_NULL__',
+                     row[5], '__P3_NULL__']
                     for row in normal],
 }[name]
 if rows and rows[0] != header:

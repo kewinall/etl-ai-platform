@@ -81,6 +81,12 @@ def test_join_probe_binds_two_sources(left, right, cardinality, rows):
     root = ET.fromstring(hpl)
     merge = [t for t in root.findall('transform') if t.findtext('type') == 'MergeJoin']
     assert len(merge) == 1 and merge[0].findtext('join_type') == 'LEFT OUTER'
+    output = next(t for t in root.findall('transform')
+                  if t.findtext('name') == 'Probe output')
+    names = [field.findtext('name') for field in output.findall('fields/field')]
+    assert names[-2:] == [manifest['trace_fields']['left'],
+                          manifest['trace_fields']['right']]
+    assert len(names) == len(compiled['target']['spec']['fields']) + 2
     assert len({t.findtext('name') for t in root.findall('transform')}) == len(root.findall('transform'))
     assert not any(t.findtext('type') == 'TableOutput' for t in root.findall('transform'))
 

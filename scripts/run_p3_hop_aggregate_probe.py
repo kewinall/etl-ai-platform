@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 
 name = sys.argv[1]
-if name not in {'grouped', 'empty_ungrouped', 'overflow'}:
+if name not in {'grouped', 'empty_ungrouped', 'empty_grouped',
+                'all_null_group', 'overflow'}:
     raise SystemExit('unknown aggregate probe')
 manifest = json.loads(Path(f'/probes/{name}.json').read_text())
 body = {key: value for key, value in manifest.items() if key != 'manifest_digest'}
@@ -58,14 +59,25 @@ counts = re.findall(r'Read source\.0 - Finished processing \(I=\d+, O=\d+, R=\d+
 if result.returncode or counts != [str(manifest['source_row_count'])]:
     print(result.stdout, file=sys.stderr)
     raise SystemExit(f'{name} Hop failed: exit={result.returncode}, source={counts}')
-with Path(f'/results/{name}.csv').open(encoding='utf-8', newline='') as stream:
-    rows = list(csv.reader(stream))
+output = Path(f'/results/{name}.csv')
+if output.exists():
+    with output.open(encoding='utf-8', newline='') as stream:
+        rows = list(csv.reader(stream))
+else:
+    rows = []
 if name == 'grouped':
     expected = [
         ['group_id', 'n_rows', 'n_tags', 'amount_sum', 'amount_min', 'amount_max'],
         ['A', '2', '1', '3.75', '1.25', '2.50'],
         ['B', '2', '2', '3.75', '3.75', '3.75'],
     ]
+elif name == 'all_null_group':
+    expected = [
+        ['group_id', 'n_rows', 'n_tags', 'amount_sum', 'amount_min', 'amount_max'],
+        ['C', '2', '0', '__P3_NULL__', '__P3_NULL__', '__P3_NULL__'],
+    ]
+elif name == 'empty_grouped':
+    expected = []
 else:
     expected = [
         ['n_rows', 'n_tags', 'amount_sum', 'amount_min', 'amount_max'],
@@ -74,5 +86,5 @@ else:
 if rows != expected:
     raise SystemExit(f'{name} P2 oracle mismatch: {rows!r}')
 print(json.dumps({'case': name, 'source_rows': manifest['source_row_count'],
-                  'output_rows': len(rows) - 1, 'network': 'none',
+                  'output_rows': max(0, len(rows) - 1), 'network': 'none',
                   'database_metadata': False, 'status': 'PASS'}))

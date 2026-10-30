@@ -12,6 +12,7 @@ from app.hop_aggregate_template import aggregate_probe
 CSV = (b'group_id,amount,tag\nA,1.25,x\nA,2.50,\\N\n'
        b'B,\\N,y\nB,3.75,z\n')
 EMPTY = b'group_id,amount,tag\n'
+ALL_NULL = b'group_id,amount,tag\nC,\\N,\\N\nC,\\N,\\N\n'
 
 
 def scenario(groups=None, source=CSV, sum_precision=14):
@@ -55,7 +56,9 @@ def scenario(groups=None, source=CSV, sum_precision=14):
 
 
 @pytest.mark.parametrize('groups,source,count', [(['group_id'], CSV, 4),
-                                                 ([], EMPTY, 0)])
+                                                 ([], EMPTY, 0),
+                                                 (['group_id'], EMPTY, 0),
+                                                 (['group_id'], ALL_NULL, 2)])
 def test_fixed_group_by_template_binds_plan_and_source(groups, source, count):
     compiled, source = scenario(groups, source)
     hpl, manifest = aggregate_probe(compiled, source)

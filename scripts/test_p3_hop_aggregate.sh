@@ -12,7 +12,7 @@ docker run --rm --network host -v "$ROOT/backend:/work/backend:ro,z" \
   -v "$ROOT/scripts:/work/scripts:ro,z" -v "$PROBES:/out:rw,Z" -w /work \
   python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159 \
   sh -c 'pip install --quiet -r backend/requirements-dev.lock && PYTHONPATH=/work/backend:/work/backend/tests python scripts/generate_p3_hop_aggregate_probes.py'
-for CASE in grouped empty_ungrouped overflow; do
+for CASE in grouped empty_ungrouped empty_grouped all_null_group overflow; do
   docker run --rm --pull=never --network none --read-only --memory 1g --cpus 1 \
     --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges:true \
     --tmpfs /tmp:rw,nosuid,size=256m \

@@ -255,14 +255,16 @@ def left_join_probe(plan: dict, sources: dict[str, bytes]) -> tuple[bytes, dict]
     _set(keep, 'name', 'Keep prefixed joined fields')
     fields_tag = keep.find('fields')
     fields_tag.clear()
-    for field in output_fields:
+    trace_fields = [FieldInput(name=left_seq, type='INT64', nullable=False),
+                    FieldInput(name=right_seq, type='INT64', nullable=True)]
+    for field in output_fields + trace_fields:
         item = ET.SubElement(fields_tag, 'field')
         _set(item, 'name', field.name)
         _set(item, 'rename', field.name)
     _set(fields_tag, 'select_unspecified', 'N')
     root.append(keep)
     _hop(root, 'P3 controlled LEFT JOIN', 'Keep prefixed joined fields')
-    _finish(root, output_fields, 'Keep prefixed joined fields')
+    _finish(root, output_fields + trace_fields, 'Keep prefixed joined fields')
     ET.SubElement(root, 'transform_error_handling')
     ET.SubElement(root, 'attributes')
     ET.indent(root)
