@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 from app.contracts import DomainError, digest
 from app.hop_linear_renderer import linear_probe
 from app.hop_source_template import _set
+from app.p3_candidate_validator import validate_unbound_append
 
 _TEMPLATE = Path(__file__).with_name('hop_templates') / 'tableoutput-basic.hpl'
 _TEMPLATE_SHA256 = '667293956bc6cd64242a1d20ba496fa6b9e9dc3f0f55409d7c19b08d173a1cd3'
@@ -133,4 +134,6 @@ def append_draft(plan: dict, source_bytes: bytes) -> tuple[bytes, dict]:
             'hpl_sha256': sha256(hpl).hexdigest(),
             'connection_binding': 'UNBOUND', 'batch_binding': 'UNBOUND',
             'execution_ready': False}
-    return hpl, {**body, 'manifest_digest': digest(body)}
+    manifest = {**body, 'manifest_digest': digest(body)}
+    validate_unbound_append(hpl, manifest, plan)
+    return hpl, manifest
