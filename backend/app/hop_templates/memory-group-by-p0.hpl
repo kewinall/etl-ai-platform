@@ -1,0 +1,307 @@
+<?xml version='1.0' encoding='utf-8'?>
+<pipeline>
+  <info>
+    <name>decimal_groups_csv_verified</name>
+    <pipeline_type>Normal</pipeline_type>
+    <parameters>
+      <parameter>
+        <name>PROJECT_HOME</name>
+        <default_value />
+        <description>Bound runtime path</description>
+      </parameter>
+      <parameter>
+        <name>P0_RUNTIME_DIR</name>
+        <default_value />
+        <description>Bound runtime path</description>
+      </parameter>
+    </parameters>
+  </info>
+  <notepads />
+  <order>
+    <hop>
+      <from>Read source</from>
+      <to>Decode and validate</to>
+      <enabled>Y</enabled>
+    </hop>
+    <hop>
+      <from>Decode and validate</from>
+      <to>Decimal aggregation</to>
+      <enabled>Y</enabled>
+    </hop>
+    <hop>
+      <from>Decimal aggregation</from>
+      <to>Stage only</to>
+      <enabled>Y</enabled>
+    </hop>
+  </order>
+  <transform>
+    <name>Read source</name>
+    <type>CSVInput</type>
+    <description />
+    <distribute>Y</distribute>
+    <custom_distribution />
+    <copies>1</copies>
+    <partitioning>
+      <method>none</method>
+      <schema_name />
+    </partitioning>
+    <filename>${PROJECT_HOME}/fixtures/decimal.csv</filename>
+    <filename_field />
+    <rownum_field>source_row</rownum_field>
+    <include_filename>N</include_filename>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <buffer_size>50000</buffer_size>
+    <lazy_conversion>N</lazy_conversion>
+    <add_filename_result>N</add_filename_result>
+    <parallel>N</parallel>
+    <newline_possible>Y</newline_possible>
+    <encoding>UTF-8</encoding>
+    <fields>
+      <field>
+        <name>row_id</name>
+        <type>String</type>
+        <length>-1</length>
+        <precision>-1</precision>
+        <trim_type>none</trim_type>
+        <repeat>N</repeat>
+        <format />
+        <decimal>.</decimal>
+        <group />
+        <currency />
+      </field>
+      <field>
+        <name>group_id</name>
+        <type>String</type>
+        <length>-1</length>
+        <precision>-1</precision>
+        <trim_type>none</trim_type>
+        <repeat>N</repeat>
+        <format />
+        <decimal>.</decimal>
+        <group />
+        <currency />
+      </field>
+      <field>
+        <name>amount</name>
+        <type>String</type>
+        <length>-1</length>
+        <precision>-1</precision>
+        <trim_type>none</trim_type>
+        <repeat>N</repeat>
+        <format />
+        <decimal>.</decimal>
+        <group />
+        <currency />
+      </field>
+      <field>
+        <name>quantity</name>
+        <type>String</type>
+        <length>-1</length>
+        <precision>-1</precision>
+        <trim_type>none</trim_type>
+        <repeat>N</repeat>
+        <format />
+        <decimal>.</decimal>
+        <group />
+        <currency />
+      </field>
+    </fields>
+    <attributes />
+    <GUI>
+      <xloc>112</xloc>
+      <yloc>128</yloc>
+    </GUI>
+  </transform>
+  <transform>
+    <name>Decode and validate</name>
+    <type>UserDefinedJavaClass</type>
+    <description />
+    <distribute>Y</distribute>
+    <custom_distribution />
+    <copies>1</copies>
+    <partitioning>
+      <method>none</method>
+      <schema_name />
+    </partitioning>
+    <definitions>
+      <definition>
+        <class_type>TRANSFORM_CLASS</class_type>
+        <class_name>Processor</class_name>
+        <class_source>
+private long inputRow=0;
+private String decode(String v) throws HopException {
+ if(v==null || v.length()==0 || v.equals("\\N")) return null;
+ if(v.startsWith("\\\\"))return v.substring(1);
+ if(v.equals("\\E"))return "";
+ if(v.startsWith("\\"))throw new HopException("INVALID_LEADING_BACKSLASH");
+ return v;
+}
+private void reject(String reason) throws HopException {
+ try {java.io.FileWriter f=new java.io.FileWriter(getVariable("P0_RUNTIME_DIR")+"/rejects.csv",true);f.write(inputRow+",\""+reason.replace("\"","\"\"")+"\"\n");f.close();}catch(Exception e){throw new HopException("REJECT_WRITE_FAILED",e);}
+}
+
+public boolean processRow() throws HopException {Object[] r=getRow();if(r==null){setOutputDone();return false;}inputRow++;try{String[] v=new String[4];
+v[0]=decode(get(Fields.In, "row_id").getString(r));
+v[1]=decode(get(Fields.In, "group_id").getString(r));
+v[2]=decode(get(Fields.In, "amount").getString(r));
+v[3]=decode(get(Fields.In, "quantity").getString(r));
+java.math.BigDecimal amount=null;Long qty=null;
+ if(v[2]!=null){if(!v[2].matches("[+-]?[0-9]+(\\.[0-9]+)?"))throw new HopException("INVALID_DECIMAL amount");amount=new java.math.BigDecimal(v[2]);if(amount.precision()&gt;38||amount.scale()&gt;4||amount.precision()-amount.scale()&gt;34)throw new HopException("DECIMAL_RANGE amount");}
+ if(v[3]!=null){if(!v[3].matches("[+-]?[0-9]+"))throw new HopException("INVALID_INTEGER quantity");qty=Long.valueOf(v[3]);}
+ Object[] o=new Object[]{v[0],v[1],amount,qty};
+putRow(data.outputRowMeta,o);return true;}catch(Exception e){reject(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());throw new HopException("VALIDATION_REJECT row="+inputRow,e);}}</class_source>
+      </definition>
+    </definitions>
+    <fields>
+      <field>
+        <field_name>row_id</field_name>
+        <field_type>String</field_type>
+        <field_length>-1</field_length>
+        <field_precision>-1</field_precision>
+      </field>
+      <field>
+        <field_name>group_id</field_name>
+        <field_type>String</field_type>
+        <field_length>-1</field_length>
+        <field_precision>-1</field_precision>
+      </field>
+      <field>
+        <field_name>amount</field_name>
+        <field_type>BigNumber</field_type>
+        <field_length>38</field_length>
+        <field_precision>4</field_precision>
+      </field>
+      <field>
+        <field_name>quantity</field_name>
+        <field_type>Integer</field_type>
+        <field_length>-1</field_length>
+        <field_precision>-1</field_precision>
+      </field>
+    </fields>
+    <clear_result_fields>Y</clear_result_fields>
+    <info_transforms />
+    <target_transforms />
+    <usage_parameters />
+    <attributes />
+    <GUI>
+      <xloc>320</xloc>
+      <yloc>96</yloc>
+    </GUI>
+  </transform>
+  <transform>
+    <name>Decimal aggregation</name>
+    <type>MemoryGroupBy</type>
+    <description />
+    <distribute>Y</distribute>
+    <custom_distribution />
+    <copies>1</copies>
+    <partitioning>
+      <method>none</method>
+      <schema_name />
+    </partitioning>
+    <give_back_row>N</give_back_row>
+    <group>
+      <field>
+        <name>group_id</name>
+      </field>
+    </group>
+    <fields>
+      <field>
+        <aggregate>row_count</aggregate>
+        <subject>row_id</subject>
+        <type>COUNT_ANY</type>
+        <valuefield />
+      </field>
+      <field>
+        <aggregate>amount_count</aggregate>
+        <subject>amount</subject>
+        <type>COUNT_ALL</type>
+        <valuefield />
+      </field>
+      <field>
+        <aggregate>amount_sum</aggregate>
+        <subject>amount</subject>
+        <type>SUM</type>
+        <valuefield />
+      </field>
+      <field>
+        <aggregate>amount_min</aggregate>
+        <subject>amount</subject>
+        <type>MIN</type>
+        <valuefield />
+      </field>
+      <field>
+        <aggregate>amount_max</aggregate>
+        <subject>amount</subject>
+        <type>MAX</type>
+        <valuefield />
+      </field>
+    </fields>
+    <attributes />
+    <GUI>
+      <xloc>832</xloc>
+      <yloc>400</yloc>
+    </GUI>
+  </transform>
+  <transform>
+    <name>Stage only</name>
+    <type>TableOutput</type>
+    <description />
+    <distribute>Y</distribute>
+    <custom_distribution />
+    <copies>1</copies>
+    <partitioning>
+      <method>none</method>
+      <schema_name />
+    </partitioning>
+    <commit>1000</commit>
+    <connection>p0_lab</connection>
+    <fields>
+      <field>
+        <column_name>group_id</column_name>
+        <stream_name>group_id</stream_name>
+      </field>
+      <field>
+        <column_name>row_count</column_name>
+        <stream_name>row_count</stream_name>
+      </field>
+      <field>
+        <column_name>amount_count</column_name>
+        <stream_name>amount_count</stream_name>
+      </field>
+      <field>
+        <column_name>amount_sum</column_name>
+        <stream_name>amount_sum</stream_name>
+      </field>
+      <field>
+        <column_name>amount_min</column_name>
+        <stream_name>amount_min</stream_name>
+      </field>
+      <field>
+        <column_name>amount_max</column_name>
+        <stream_name>amount_max</stream_name>
+      </field>
+    </fields>
+    <ignore_errors>N</ignore_errors>
+    <partitioning_daily>N</partitioning_daily>
+    <partitioning_enabled>N</partitioning_enabled>
+    <partitioning_monthly>Y</partitioning_monthly>
+    <return_keys>N</return_keys>
+    <specify_fields>Y</specify_fields>
+    <table>stg_groups_csv_02</table>
+    <tablename_in_field>N</tablename_in_field>
+    <tablename_in_table>Y</tablename_in_table>
+    <truncate>N</truncate>
+    <use_batch>Y</use_batch>
+    <attributes />
+    <GUI>
+      <xloc>336</xloc>
+      <yloc>144</yloc>
+    </GUI>
+    <schema>etl_ai_p0_20261028</schema>
+  </transform>
+  <transform_error_handling />
+  <attributes />
+</pipeline>
