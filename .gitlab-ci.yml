@@ -51,6 +51,7 @@ image-build:
     - apk add --no-cache 'python3=3.14.10-r1'
     - python3 scripts/test_p4_hop_sandbox.py
     - python3 scripts/test_p4_real_hop.py
+    - python3 scripts/test_p4_tempdb_isolation.py
     - python3 scripts/check_model_isolation.py
     - python3 scripts/test_model_socket_mount.py "etl-ai-model:$CI_COMMIT_SHA" "etl-ai-api:$CI_COMMIT_SHA"
     - python3 scripts/test_proxy_policy.py "etl-ai-proxy:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA"
