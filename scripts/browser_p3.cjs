@@ -90,8 +90,56 @@ ai_proposals.finish(row['id'],row['worker_id'],row['epoch'],row['lease_token'],
     await page.getByRole('button', { name: '工作佇列', exact: true }).click()
     await page.getByText('候選提案已保存', { exact: true }).waitFor()
     assert.equal(await page.getByText('受控測試完成', { exact: true }).count(), 0)
+    await page.getByRole('button', { name: '作業與修訂', exact: true }).click()
+    await page.locator('button.job-button').filter({ hasText: '地區筆數' }).click()
+    await panel.getByLabel('我已核對上述文字與欄位皆為合成資料，且不包含原檔、樣本值或客戶資料。').check()
+    const failedRequest = page.waitForResponse(r => r.url().endsWith('/ai-proposals') && r.request().method() === 'POST')
+    await panel.getByRole('button', { name: '請 AI 提出候選建議' }).click()
+    const failedTask = await (await failedRequest).json()
+    const fail = `from app import ai_proposals,queue
+from uuid import uuid4
+import sys
+row=queue.claim('AI',uuid4(),'AI_PROPOSAL')
+assert row and str(row['id'])==sys.argv[1]
+ai_proposals.fail(row['id'],row['worker_id'],row['epoch'],row['lease_token'],'MODEL_AUTH_REQUIRED')`
+    execFileSync('docker', ['exec', process.env.ETL_AI_BROWSER_API_CONTAINER, 'python', '-c', fail, failedTask.id])
+    await panel.getByRole('button', { name: '更新提案狀態' }).click()
+    await panel.getByText('模型登入需要重新完成').waitFor()
+    await panel.getByText('未回報 1 件').waitFor()
+    await panel.locator('article').first().getByRole('button', { name: '查看候選內容' }).click()
+    await panel.getByLabel('重試理由').fill('專用模型登入已完成，人工核對後重試')
+    await panel.getByLabel('我已核對原工作已結束，並理解未回報用量不等於零。').check()
+    const retryResponse = page.waitForResponse(r => r.url().endsWith('/retry') && r.request().method() === 'POST')
+    const retryButton = panel.getByRole('button', { name: '人工重試並排隊' })
+    await retryButton.click({ trial: true })
+    await retryButton.focus()
+    await page.keyboard.press('Enter')
+    const retried = await retryResponse
+    assert.equal(retried.status(), 201)
+    const retriedTask = await retried.json()
+    assert.equal(retriedTask.retry_of, failedTask.id)
+    assert.equal(retriedTask.retry_generation, 1)
+    await panel.getByText('人工重試已排隊；原失敗紀錄與用量缺口仍保留。').waitFor()
+    await panel.getByText('請求 3 件', { exact: false }).waitFor()
+    const unknown = `from app import queue
+from app.db import connect
+from uuid import uuid4
+import sys
+row=queue.claim('AI',uuid4(),'AI_PROPOSAL')
+assert row and str(row['id'])==sys.argv[1]
+with connect() as conn:
+    conn.execute("UPDATE queue_tasks SET heartbeat_at=now()-interval '61 seconds' WHERE id=%s",(row['id'],))
+assert queue.claim('AI',uuid4(),'AI_PROPOSAL') is None`
+    execFileSync('docker', ['exec', process.env.ETL_AI_BROWSER_API_CONTAINER, 'python', '-c', unknown, retriedTask.id])
+    await panel.getByRole('button', { name: '更新提案狀態' }).click()
+    await panel.getByText('失聯待核對', { exact: true }).waitFor()
+    await panel.locator('article').first().getByRole('button', { name: '查看候選內容' }).click()
+    await panel.getByText('失聯工作保留執行槽；請由管理員核對模型程序與結果，不能在此重新排隊。').waitFor()
+    assert.equal(await panel.getByRole('button', { name: '人工重試並排隊' }).count(), 0)
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'P3 governance horizontal overflow')
+    await page.screenshot({ path: path.join(state, 'p3-governance-390.png'), fullPage: true })
     assert.deepEqual(errors, [])
-    console.log('P3 browser synthetic request, candidate, human question draft, stale version, 1280/390 and keyboard PASS')
+    console.log('P3 browser synthetic candidate, manual retry, usage, UNKNOWN denial, 1280/390 and keyboard PASS')
   } finally {
     await browser.close()
   }
