@@ -64,6 +64,26 @@ def credential_present(row, role):
         raise RuntimeError('credential record invalid')
 
 
+def p0_lab_credentials_present():
+    state = subprocess.run(['docker', 'inspect', 'vertica-lab', '--format',
+                            '{{.State.Status}}'], check=True, capture_output=True, text=True)
+    if state.stdout.strip() != 'running':
+        raise RuntimeError('P0 trial lab is not running')
+    code = ("import json,os,stat; p='/data/etl-ai-p0-secrets'; "
+            "names=('etl_ai_p0_runner','etl_ai_p0_verifier'); "
+            "r=os.lstat(p); uid=os.getuid(); "
+            "ok=stat.S_ISDIR(r.st_mode) and r.st_uid==uid and "
+            "stat.S_IMODE(r.st_mode)==0o700; "
+            "ok=ok and all(stat.S_ISREG(os.lstat(p+'/'+n).st_mode) and "
+            "os.lstat(p+'/'+n).st_uid==uid and "
+            "stat.S_IMODE(os.lstat(p+'/'+n).st_mode)==0o600 for n in names); "
+            "print(json.dumps({'private':ok}))")
+    result = subprocess.run(['docker', 'exec', 'vertica-lab', 'python3', '-c', code],
+                            check=True, capture_output=True, text=True)
+    if json.loads(result.stdout) != {'private': True}:
+        raise RuntimeError('P0 trial credentials are not private')
+
+
 def check(project_id, environment_id, connection_id, actor_id):
     row = credentials.lookup(project_id, environment_id, connection_id)
     if row['credential_state'] != 'ACTIVE' or not row.get('verified_at'):
@@ -72,8 +92,14 @@ def check(project_id, environment_id, connection_id, actor_id):
         raise RuntimeError('trial database destination mismatch')
     if not execute_grant(project_id, environment_id, actor_id):
         raise RuntimeError('execute grant denied')
-    for role in ('runner', 'verifier'):
-        credential_present(row, role)
+    source = row.get('credential_source', 'STAGED_HOST')
+    if source == 'P0_LAB':
+        p0_lab_credentials_present()
+    elif source == 'STAGED_HOST':
+        for role in ('runner', 'verifier'):
+            credential_present(row, role)
+    else:
+        raise RuntimeError('unknown credential source')
     return {'result': 'P4_CONNECTION_GATE_PASS', 'project_id': str(row['project_id']),
             'environment_id': str(row['environment_id']), 'connection_id': str(row['id'])}
 

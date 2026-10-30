@@ -85,3 +85,18 @@ def test_prewrite_gate_rejects_destination_symlink_and_loose_file(tmp_path, monk
     path.write_text('[]')
     with pytest.raises(RuntimeError, match='record invalid'):
         gate.check(row['project_id'], row['environment_id'], row['id'], str(uuid4()))
+
+
+def test_p0_lab_source_uses_scoped_metadata_gate_without_copy(monkeypatch):
+    row = fixture_row()
+    row['credential_source'] = 'P0_LAB'
+    monkeypatch.setattr(gate.credentials, 'lookup', lambda *_: row)
+    monkeypatch.setattr(gate, 'execute_grant', lambda *_: True)
+    calls = []
+    monkeypatch.setattr(gate, 'p0_lab_credentials_present', lambda: calls.append(True))
+    assert gate.check(row['project_id'], row['environment_id'], row['id'], str(uuid4()))['result'] == 'P4_CONNECTION_GATE_PASS'
+    assert calls == [True]
+    monkeypatch.setattr(gate, 'p0_lab_credentials_present', lambda: (_ for _ in ()).throw(
+        RuntimeError('P0 trial lab is not running')))
+    with pytest.raises(RuntimeError, match='not running'):
+        gate.check(row['project_id'], row['environment_id'], row['id'], str(uuid4()))

@@ -33,7 +33,7 @@ def lookup(project_id, environment_id, connection_id):
         if not db_id:
             raise RuntimeError('trial database not running')
         query = ("SELECT json_build_object('project_id',project_id,'environment_id',environment_id,"
-                 "'id',id,'secret_id',secret_id,'credential_state',credential_state,'verified_at',verified_at,"
+                 "'id',id,'secret_id',secret_id,'credential_state',credential_state,'verified_at',verified_at,'version',version,'credential_source',credential_source,"
                  "'engine',engine,'endpoint_host',endpoint_host,'endpoint_port',endpoint_port,"
                  "'database_name',database_name,'mode',(SELECT mode FROM environments "
                  "WHERE project_id=environment_connections.project_id "

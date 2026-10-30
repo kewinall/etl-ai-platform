@@ -18,6 +18,7 @@ router = APIRouter(prefix='/api/projects/{project_id}/environments/{environment_
                    tags=['P4 connections'])
 Identity = Annotated[Actor, Depends(current_actor)]
 Key = Annotated[str | None, Header(alias='Idempotency-Key')]
+PROBE_IMAGE_DIGEST = 'sha256:4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4'
 
 
 class ConnectionInput(StrictInput):
@@ -134,6 +135,60 @@ def revoke_connection(project_id: UUID, environment_id: UUID, connection_id: UUI
     value, _ = service.command(
         actor, project_id, key,
         {'operation': 'revoke_connection', 'environment_id': str(environment_id),
+         'connection_id': str(connection_id), 'if_match': if_match},
+        action, roles={'project_admin'})
+    return value
+
+
+@router.post('/{connection_id}/activate', response_model=ConnectionView)
+def activate_connection(project_id: UUID, environment_id: UUID, connection_id: UUID,
+                        actor: Identity, key: Key = None,
+                        if_match: Annotated[str | None, Header(alias='If-Match')] = None):
+    def action(conn):
+        env = environment(conn, project_id, environment_id)
+        if env['mode'] != 'TRIAL':
+            raise DomainError(409, 'PRODUCTION_CONNECTION_NOT_READY',
+                              '正式連線尚未完成 HTTPS 與雙人核對。')
+        row = conn.execute('''SELECT * FROM environment_connections
+            WHERE project_id=%s AND environment_id=%s AND id=%s FOR UPDATE''',
+            (project_id, environment_id, connection_id)).fetchone()
+        if not row:
+            raise DomainError(404, 'CONNECTION_NOT_FOUND', '找不到此環境連線。')
+        if if_match is None:
+            raise DomainError(428, 'IF_MATCH_REQUIRED', '啟用必須附帶版本。')
+        if if_match != f'"{row["version"]}"':
+            raise DomainError(409, 'CONNECTION_VERSION_CONFLICT', '連線版本已變更，請重新載入。')
+        if row['credential_state'] != 'UNPROVISIONED' or row['database_name'] != 'AIServer':
+            raise DomainError(409, 'CONNECTION_ACTIVATION_DENIED', '此試用連線不能啟用。')
+        proof = conn.execute('''SELECT * FROM connection_proofs
+            WHERE project_id=%s AND environment_id=%s AND connection_id=%s
+              AND connection_version=%s AND secret_id=%s
+              AND endpoint_host=%s AND endpoint_port=%s AND database_name=%s
+              AND credential_source='P0_LAB' AND runner_verified AND verifier_verified
+              AND probe_image_digest=%s AND verified_at<=now() AND expires_at>now()
+              AND consumed_at IS NULL
+            ORDER BY verified_at DESC,id LIMIT 1 FOR UPDATE''',
+            (project_id, environment_id, connection_id, row['version'], row['secret_id'],
+             row['endpoint_host'], row['endpoint_port'], row['database_name'],
+             PROBE_IMAGE_DIGEST)).fetchone()
+        if not proof:
+            raise DomainError(409, 'CONNECTION_PROOF_REQUIRED', '需要有效的雙角色隔離連線驗證。')
+        changed = conn.execute('''UPDATE environment_connections
+            SET credential_state='ACTIVE', credential_source='P0_LAB',
+                verified_at=%s, version=version+1, updated_at=now()
+            WHERE project_id=%s AND environment_id=%s AND id=%s
+            RETURNING *''', (proof['verified_at'], project_id, environment_id,
+                            connection_id)).fetchone()
+        conn.execute('UPDATE connection_proofs SET consumed_at=now() WHERE id=%s',
+                     (proof['id'],))
+        emit(conn, actor.id, project_id, 'connection_activated', connection_id,
+             {'environment_id': str(environment_id), 'proof_id': str(proof['id']),
+              'connection_ref': changed['connection_ref']})
+        return safe_view(changed), 200
+
+    value, _ = service.command(
+        actor, project_id, key,
+        {'operation': 'activate_connection', 'environment_id': str(environment_id),
          'connection_id': str(connection_id), 'if_match': if_match},
         action, roles={'project_admin'})
     return value

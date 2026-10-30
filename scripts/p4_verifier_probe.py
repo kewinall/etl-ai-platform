@@ -10,8 +10,8 @@ from pathlib import Path
 
 LAB = 'vertica-lab'
 IMAGE = 'sha256:4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4'
-SECRET = '/data/etl-ai-p0-secrets/etl_ai_p0_verifier'
-SOURCE = Path(__file__).with_name('P4VerifierProbe.java')
+ROLE_FILES = {'verifier': 'etl_ai_p0_verifier', 'runner': 'etl_ai_p0_runner'}
+ROLE_SOURCES = {'verifier': 'P4VerifierProbe.java', 'runner': 'P4RunnerProbe.java'}
 FLOOR_KIB = 3 * 1024 * 1024
 
 
@@ -30,8 +30,13 @@ def inspect():
     return json.loads(command(['docker', 'inspect', LAB]).stdout)[0]
 
 
-def run():
-    if not SOURCE.is_file() or SOURCE.is_symlink():
+def run(role='verifier'):
+    if role not in ROLE_FILES:
+        raise RuntimeError('unsupported trial role')
+    source = Path(__file__).with_name(ROLE_SOURCES[role])
+    secret = '/data/etl-ai-p0-secrets/' + ROLE_FILES[role]
+    marker = (role.upper() + '_SELECT_PASS').encode()
+    if not source.is_file() or source.is_symlink():
         raise RuntimeError('fixed probe source unavailable')
     state = inspect()
     if state['State']['Running'] or state['HostConfig']['Memory'] != 8 * 1024**3 or state['HostConfig']['MemorySwap'] != 16 * 1024**3:
@@ -80,10 +85,10 @@ def run():
             time.sleep(1)
         if not ready:
             raise RuntimeError('Vertica lab health check did not pass')
-        # Read only the specifically authorized P0 verifier secret. It is never printed,
+        # Read only the specifically authorized P0 trial role secret. It is never printed,
         # written to disk, passed in argv/env, or exposed to the application/API.
         credential = command(['docker', 'exec', LAB, 'python3', '-c',
-                              "from pathlib import Path; import sys; sys.stdout.buffer.write(Path('" + SECRET + "').read_bytes())"])
+                              "from pathlib import Path; import sys; sys.stdout.buffer.write(Path('" + secret + "').read_bytes())"])
         password = credential.stdout.strip()
         if not 1 <= len(password) <= 128 or b'\n' in password or b'\r' in password:
             raise RuntimeError('verifier credential format invalid')
@@ -96,9 +101,9 @@ def run():
                 '--memory', '512m', '--memory-swap', '512m', '--cpus', '1',
                 '--pids-limit', '128', '--cap-drop', 'ALL',
                 '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
-                '--mount', f'type=bind,source={SOURCE},target=/probe/P4VerifierProbe.java,readonly',
+                '--mount', f'type=bind,source={source},target=/probe/{source.name},readonly',
                 '--entrypoint', 'java', IMAGE, '-Xmx192m', '-Duser.home=/tmp', '-Djava.net.preferIPv4Stack=true',
-                '-cp', '/opt/hop/lib/jdbc/vertica-jdbc.jar', '/probe/P4VerifierProbe.java'],
+                '-cp', '/opt/hop/lib/jdbc/vertica-jdbc.jar', '/probe/' + source.name],
                 input=password + b'\n', capture_output=True, timeout=120, check=False)
         finally:
             stop_watch.set()
@@ -106,7 +111,7 @@ def run():
             password = b''
         if violation.is_set():
             raise RuntimeError('3 GiB memory floor breached')
-        if result.returncode != 0 or result.stdout.strip() != b'VERIFIER_SELECT_PASS':
+        if result.returncode != 0 or result.stdout.strip() != marker:
             diagnostics = result.stderr + result.stdout
             categories = {
                 'java_source': b'error: ', 'java_class': b'ClassNotFoundException',
@@ -119,7 +124,7 @@ def run():
                 'loopback': b'127.0.0.1', 'lab_name': b'vertica-lab',
                 'ipv6': b'IPv6', 'jdbc': b'Vertica', 'timeout': b'timed out'}.items()}
             raise RuntimeError(f'isolated verifier SELECT failed ({category}, exit={result.returncode}, hints={hints}); output withheld')
-        return {'result': 'VERIFIER_SELECT_PASS', 'role': 'etl_ai_p0_verifier',
+        return {'result': marker.decode(), 'role': ROLE_FILES[role],
                 'endpoint': 'vertica-lab:5433/AIServer', 'image': IMAGE,
                 'network': 'private internal', 'minimum_available_gib': round(minimum / 1024**2, 2),
                 'credential_copy': False}
