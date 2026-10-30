@@ -164,3 +164,11 @@ def temporal_cast_scenario(timezone='Asia/Taipei', required=False):
     contract = {'name': 'synthetic_temporal_cast', 'data_nature': 'synthetic',
                 'format': 'CSV', 'fields': fields}
     return design, {source_id: {'revision_id': revision_id, 'contract': contract}}
+
+
+def typed_filter_scenario(predicates, fmt='CSV'):
+    raw, contracts = typed_source_scenario(fmt)
+    raw['rules'].append({'id': 'filtered', 'op': 'FILTER', 'input': 'selected',
+                         'requirement_ids': ['R1'], 'predicates': predicates})
+    raw['output'] = 'filtered'
+    return raw, contracts

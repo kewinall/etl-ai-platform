@@ -3,7 +3,7 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME) -f compose.yaml
 PYTHON_IMAGE := python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
 BACKEND_RUN := docker run --rm --network host -v $(CURDIR)/backend:/work/backend:Z -v $(CURDIR)/scripts:/work/scripts:ro,z -v $(CURDIR)/contracts:/work/contracts:ro,z -w /work $(PYTHON_IMAGE)
 
-.PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy test-hop-source test-hop-select test-hop-filter test-hop-sort test-hop-numeric-cast test-hop-typed-source test-hop-temporal-cast deploy-trial smoke-p1 smoke-p3-model smoke-p3-queue backup-verify rollback-trial
+.PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy test-hop-source test-hop-select test-hop-filter test-hop-sort test-hop-numeric-cast test-hop-typed-source test-hop-temporal-cast test-hop-typed-filter deploy-trial smoke-p1 smoke-p3-model smoke-p3-queue backup-verify rollback-trial
 
 preflight:
 	python3 scripts/preflight.py
@@ -50,6 +50,9 @@ test-hop-typed-source:
 
 test-hop-temporal-cast:
 	sh scripts/test_p3_hop_temporal_cast.sh
+
+test-hop-typed-filter:
+	sh scripts/test_p3_hop_typed_filter.sh
 
 test-model-boundary:
 	python3 scripts/test_model_socket_mount.py etl-ai-model:$(or $(ETL_AI_IMAGE_TAG),local) etl-ai-api:$(or $(ETL_AI_IMAGE_TAG),local)
