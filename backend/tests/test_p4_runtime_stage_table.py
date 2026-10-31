@@ -69,6 +69,8 @@ def test_stage_provision_creates_once_and_checks_separate_roles(monkeypatch):
             created = True
         if sql.startswith('SELECT column_name'):
             return 'c0001|varchar(4000)|t\nc0002|numeric(18,2)|t'
+        if sql.startswith('SELECT owner_name'):
+            return 'dbadmin'
         if sql.startswith('SELECT COUNT(*) FROM etl_ai_p4_stage'):
             return '0'
         return ''
@@ -132,3 +134,18 @@ def test_stage_audit_rejects_unrecorded_physical_table(monkeypatch):
         stage.schema.ensure_tables(())
     with pytest.raises(RuntimeError, match='grant name invalid'):
         stage.schema.expected_grants({'stg_bad; DROP TABLE'})
+
+
+def test_stage_grant_catalog_accepts_only_exact_owner_and_scoped_roles(monkeypatch):
+    lines = ('dbadmin|INSERT*, SELECT*, UPDATE*, DELETE*, ALTER*, REFERENCES*, '
+             'DROP*, TRUNCATE*\netl_ai_trial_runner|INSERT, SELECT\n'
+             'etl_ai_trial_verifier|SELECT')
+    monkeypatch.setattr(stage.roles, 'admin', lambda _sql: lines)
+    table = 'stg_' + uuid4().hex
+    assert stage._grant_rows(table) == {
+        stage.private.ROLES['runner']: {'INSERT', 'SELECT'},
+        stage.private.ROLES['verifier']: {'SELECT'}}
+    monkeypatch.setattr(stage.roles, 'admin',
+                        lambda _sql: lines.replace('DROP*', 'DROP'))
+    with pytest.raises(RuntimeError, match='owner privilege mismatch'):
+        stage._grant_rows(table)

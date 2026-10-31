@@ -74,11 +74,22 @@ def _grant_rows(table):
              "' AND object_name='" + table + "' ORDER BY 1;")
     result = roles.admin(query)
     rows = {}
+    owner_seen = False
+    owner_rights = {'INSERT*', 'SELECT*', 'UPDATE*', 'DELETE*',
+                    'ALTER*', 'REFERENCES*', 'DROP*', 'TRUNCATE*'}
     for line in result.splitlines():
         parts = line.split('|')
-        if len(parts) != 2 or parts[0] in rows or '*' in parts[1]:
+        if len(parts) != 2 or parts[0] in rows or (parts[0] == 'dbadmin' and owner_seen):
             raise RuntimeError('P4 stage grant catalog malformed')
-        rows[parts[0]] = {value.strip() for value in parts[1].split(',')}
+        rights = {value.strip() for value in parts[1].split(',')}
+        if parts[0] == 'dbadmin':
+            if rights != owner_rights:
+                raise RuntimeError('P4 stage owner privilege mismatch')
+            owner_seen = True
+            continue
+        if '*' in parts[1]:
+            raise RuntimeError('P4 stage grant catalog malformed')
+        rows[parts[0]] = rights
     return rows
 
 
@@ -115,6 +126,9 @@ def provision(scope, envelope, members, pulse):
             ('c0001', 'varchar(4000)', 't'),
             ('c0002', 'numeric(18,2)', 't')):
         raise RuntimeError('P4 stage physical column mismatch; reconcile before retry')
+    if roles.admin("SELECT owner_name FROM v_catalog.tables WHERE table_schema='" +
+                   schema.STAGE + "' AND table_name='" + table + "';") != 'dbadmin':
+        raise RuntimeError('P4 stage owner mismatch; reconcile before retry')
     checks = [
         ('runner', 'SELECT COUNT(*) FROM ' + name + ';', True),
         ('runner', "INSERT INTO " + name + " VALUES ('probe',10.25); ROLLBACK;", True),
