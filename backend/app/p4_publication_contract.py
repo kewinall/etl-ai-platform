@@ -10,6 +10,11 @@ from app.design_contract import Target
 from app.p4_staging_verification import PROFILE, validate
 from app.source_contracts import FieldInput
 
+DESTINATIONS = {
+    'etl_ai_p4_trial': ('synthetic', 'copied'),
+    'etl_ai_p4_stage': ('etl_ai_p4_synthetic', 'copied'),
+}
+
 
 def _deny():
     raise DomainError(409, 'P4_PUBLICATION_CONTRACT_INVALID',
@@ -26,11 +31,13 @@ def _uuid(value):
 def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
     """Pin the current P4 synthetic oracle to one physical batch.
 
-    All arguments are read from PostgreSQL by the future publication boundary.
+    All arguments are read from PostgreSQL by the publication boundary.
     The returned values are data, never SQL assembled from user input.
     """
     try:
         snapshot = plan['snapshot']
+        stage_schema = snapshot['staging_schema']
+        target_schema, target_table = DESTINATIONS[stage_schema]
         scope = snapshot['scope']
         manifest = attempt['staging_manifest']
         evidence = verification['evidence']
@@ -55,7 +62,7 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
     except (KeyError, TypeError, ValueError, AttributeError):
         _deny()
     try:
-        validate(evidence, UUID(task_id), epoch)
+        validate(evidence, UUID(task_id), epoch, stage_schema)
     except DomainError:
         _deny()
     if (not all(_uuid(value) for value in (run_id, intent_id, project_id, task_id))
@@ -63,8 +70,8 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
             or plan['scope_digest'] != digest(scope)
             or plan['snapshot_digest'] != digest(snapshot)
             or scope != expected_scope
-            or target.schema_name != 'synthetic'
-            or target.table_name != 'copied'
+            or target.schema_name != target_schema
+            or target.table_name != target_table
             or target.mode != 'APPEND' or target.error_policy != 'REJECT_BATCH'
             or fields != expected_fields
             or len(columns) != 2
@@ -76,7 +83,7 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
             or str(attempt['intent_id']) != intent_id
             or str(attempt['project_id']) != project_id
             or manifest['run_id'] != run_id
-            or manifest['staging_schema'] != 'etl_ai_p4_trial'
+            or manifest['staging_schema'] != stage_schema
             or manifest['staging_table'] != 'stg_' + UUID(run_id).hex
             or manifest['staging_only'] is not True
             or manifest['final_write_authorized'] is not False
@@ -96,6 +103,8 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
             or verification['staging_manifest_digest'] != manifest['manifest_digest']
             or verification['bound_hpl_sha256'] != manifest['bound_hpl_sha256']
             or verification['evidence_digest'] != digest(evidence)
+            or verification['verifier_image_sha256'] != evidence['verifier_image_sha256']
+            or verification['verifier_program_sha256'] != evidence['verifier_program_sha256']
             or evidence['run_id'] != run_id
             or evidence['intent_id'] != intent_id
             or evidence['task_id'] != task_id
@@ -114,9 +123,9 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
         'profile': PROFILE, 'project_id': project_id,
         'run_id': run_id, 'intent_id': intent_id,
         'task_id': task_id, 'epoch': epoch,
-        'staging_schema': 'etl_ai_p4_trial',
+        'staging_schema': stage_schema,
         'staging_table': manifest['staging_table'],
-        'target_schema': 'synthetic', 'target_table': 'copied',
+        'target_schema': target_schema, 'target_table': target_table,
         'batch_key': run_id, 'scope_key': plan['scope_digest'],
         'expected_rows': verification['verifier_rows'],
         'staging_evidence_digest': verification['evidence_digest'],

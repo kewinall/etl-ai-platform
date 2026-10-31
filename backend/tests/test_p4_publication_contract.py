@@ -6,7 +6,12 @@ import pytest
 from app.contracts import DomainError, digest
 from app.design_contract import Target
 from app.p4_publication_contract import synthetic_contract
-from app.p4_staging_verification import IMAGE_SHA256, PROFILE, PROGRAM_SHA256
+from app.p4_staging_verification import (
+    IMAGE_SHA256,
+    PROFILE,
+    PROGRAM_SHA256,
+    RUNTIME_PROGRAM_SHA256,
+)
 
 
 def sample():
@@ -21,6 +26,7 @@ def sample():
              'database': 'AIServer', 'schema': 'synthetic', 'table': 'copied',
              'business_date': '2026-10-31', 'batch_code': 'SYNTHETIC'}
     snapshot = {'scope': scope, 'target_spec': target,
+                'staging_schema': 'etl_ai_p4_trial',
                 'candidate_hpl_sha256': 'a' * 64,
                 'candidate_manifest_digest': 'b' * 64}
     plan = {'run_id': run_id, 'intent_id': intent_id, 'project_id': project_id,
@@ -56,6 +62,8 @@ def sample():
                     'project_id': project_id,
                     'task_id': task_id, 'epoch': 1, 'verdict': 'PASS',
                     'verifier_profile': PROFILE,
+                    'verifier_image_sha256': IMAGE_SHA256,
+                    'verifier_program_sha256': PROGRAM_SHA256,
                     'staging_manifest_digest': manifest['manifest_digest'],
                     'bound_hpl_sha256': manifest['bound_hpl_sha256'],
                     'verifier_rows': 1, 'evidence': evidence,
@@ -71,6 +79,74 @@ def test_verified_synthetic_contract_pins_one_batch():
     assert result['expected_rows'] == 1
     assert result['staging_table'] == attempt['staging_manifest']['staging_table']
     assert 'password' not in result and 'credential' not in result
+
+
+def runtime_sample():
+    plan, attempt, verification = sample()
+    target = plan['snapshot']['target_spec']
+    target['schema_name'] = 'etl_ai_p4_synthetic'
+    plan['snapshot']['scope']['schema'] = 'etl_ai_p4_synthetic'
+    plan['snapshot']['staging_schema'] = 'etl_ai_p4_stage'
+    plan['scope_digest'] = digest(plan['snapshot']['scope'])
+    plan['snapshot_digest'] = digest(plan['snapshot'])
+    manifest = attempt['staging_manifest']
+    manifest['staging_schema'] = 'etl_ai_p4_stage'
+    manifest['target_digest'] = digest(target)
+    manifest['manifest_digest'] = digest({key: value for key, value in
+                                          manifest.items() if key != 'manifest_digest'})
+    attempt['staging_manifest_digest'] = manifest['manifest_digest']
+    facts = verification['evidence']
+    facts['staging_manifest_digest'] = manifest['manifest_digest']
+    facts['verifier_role'] = 'etl_ai_trial_verifier'
+    facts['verifier_program_sha256'] = RUNTIME_PROGRAM_SHA256
+    verification['staging_manifest_digest'] = manifest['manifest_digest']
+    verification['verifier_program_sha256'] = RUNTIME_PROGRAM_SHA256
+    verification['evidence_digest'] = digest(facts)
+    return plan, attempt, verification
+
+
+def test_runtime_contract_pins_dedicated_stage_and_target():
+    plan, attempt, verification = runtime_sample()
+    result = synthetic_contract(plan, attempt, verification)
+    assert result['staging_schema'] == 'etl_ai_p4_stage'
+    assert result['target_schema'] == 'etl_ai_p4_synthetic'
+    assert result['target_table'] == 'copied'
+    assert result['scope_key'] == plan['scope_digest']
+    assert result['staging_evidence_digest'] == verification['evidence_digest']
+
+
+@pytest.mark.parametrize('change', ['p0_role', 'p0_target', 'other_stage',
+                                    'stored_program', 'stored_image'])
+def test_runtime_contract_rejects_mixed_identity_and_destination(change):
+    plan, attempt, verification = deepcopy(runtime_sample())
+    if change == 'p0_role':
+        verification['evidence']['verifier_role'] = 'etl_ai_p0_verifier'
+        verification['evidence']['verifier_program_sha256'] = PROGRAM_SHA256
+        verification['evidence_digest'] = digest(verification['evidence'])
+        verification['verifier_program_sha256'] = PROGRAM_SHA256
+    elif change == 'p0_target':
+        plan['snapshot']['target_spec']['schema_name'] = 'synthetic'
+        plan['snapshot']['scope']['schema'] = 'synthetic'
+        plan['scope_digest'] = digest(plan['snapshot']['scope'])
+        plan['snapshot_digest'] = digest(plan['snapshot'])
+        attempt['staging_manifest']['target_digest'] = digest(
+            plan['snapshot']['target_spec'])
+        attempt['staging_manifest']['manifest_digest'] = digest({
+            key: value for key, value in attempt['staging_manifest'].items()
+            if key != 'manifest_digest'})
+        attempt['staging_manifest_digest'] = attempt['staging_manifest']['manifest_digest']
+        verification['staging_manifest_digest'] = attempt['staging_manifest_digest']
+        verification['evidence']['staging_manifest_digest'] = attempt['staging_manifest_digest']
+        verification['evidence_digest'] = digest(verification['evidence'])
+    elif change == 'other_stage':
+        attempt['staging_manifest']['staging_schema'] = 'etl_ai_p4_trial'
+    elif change == 'stored_program':
+        verification['verifier_program_sha256'] = PROGRAM_SHA256
+    else:
+        verification['verifier_image_sha256'] = '0' * 64
+    with pytest.raises(DomainError) as error:
+        synthetic_contract(plan, attempt, verification)
+    assert error.value.code == 'P4_PUBLICATION_CONTRACT_INVALID'
 
 
 @pytest.mark.parametrize('change', [
