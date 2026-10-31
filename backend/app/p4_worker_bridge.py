@@ -13,7 +13,13 @@ from hashlib import sha256
 from io import BytesIO
 from uuid import UUID, uuid4
 
-from app import p4_staging_attempt, p4_staging_verification, p4_write_intent, queue
+from app import (
+    p4_publication_attempt,
+    p4_staging_attempt,
+    p4_staging_verification,
+    p4_write_intent,
+    queue,
+)
 from app.contracts import DomainError, canonical, digest
 
 
@@ -72,7 +78,8 @@ def bundle_members(prepared):
 
 def main():
     parser = argparse.ArgumentParser(description='Internal P4 one-shot worker bridge')
-    parser.add_argument('action', choices=('claim', 'heartbeat', 'begin', 'prepare', 'verify'))
+    parser.add_argument('action', choices=('claim', 'heartbeat', 'begin', 'prepare',
+                                           'verify', 'reserve'))
     parser.add_argument('--task-id', type=UUID)
     parser.add_argument('--worker-id', type=UUID)
     parser.add_argument('--epoch', type=int)
@@ -103,6 +110,12 @@ def main():
                               '獨立核對證據格式不正確。')
         print(json.dumps(p4_staging_verification.record(
             args.task_id, args.worker_id, args.epoch, lease, json.loads(raw))))
+    elif args.action == 'reserve':
+        if sys.stdin.read(1):
+            raise DomainError(422, 'WORKER_COMMAND_INVALID',
+                              '發布保留不接受其他輸入。')
+        print(json.dumps(p4_publication_attempt.reserve_once(
+            args.task_id, args.worker_id, args.epoch, lease)))
     else:
         prepared = p4_staging_attempt.prepare_once(
             args.task_id, args.worker_id, args.epoch, lease)

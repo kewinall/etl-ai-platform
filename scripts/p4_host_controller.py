@@ -97,6 +97,9 @@ class DockerBridge:
     def record(self, claim, evidence):
         return self._call('verify', claim, evidence)
 
+    def reserve(self, claim):
+        return self._call('reserve', claim)
+
 
 class HostGate:
     """Apply the live connection, authorization and task lease rechecks."""
@@ -170,6 +173,8 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval
     must abort on a raised heartbeat check, validate the isolated Hop and
     independent verifier outcomes, and never write final/ledger.
     Neither a successful stage nor an exception releases the P4 queue slot.
+    A verified stage reserves one immutable publication attempt, but this
+    controller never issues the external final/ledger write.
     """
     claimed = bridge.claim()
     if claimed == {'claimed': False}:
@@ -239,9 +244,28 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval
                 receipt.get('external_result') != 'UNKNOWN' or
                 receipt.get('final_write') is not False):
             raise RuntimeError('P4 verification receipt mismatch')
+        pulse.check()
+        if gate.check_started_task(scope['task_id'], claimed['worker_id'],
+                                   scope['epoch'], claimed['lease_token']) != after:
+            raise RuntimeError('P4 staging binding changed before reservation')
+        pulse.check()
+        reservation = bridge.reserve(claimed)
+        if (reservation.get('status') != 'PUBLICATION_ATTEMPT_RESERVED' or
+                reservation.get('run_id') != scope['run_id'] or
+                reservation.get('task_id') != scope['task_id'] or
+                reservation.get('epoch') != scope['epoch'] or
+                reservation.get('intent_id') != intent['intent_id'] or
+                reservation.get('external_result') != 'UNKNOWN' or
+                reservation.get('final_write') is not False or
+                reservation.get('automatic_replay') is not False or
+                not re.fullmatch(r'[0-9a-f]{64}',
+                                 reservation.get('contract_digest', ''))):
+            raise RuntimeError('P4 publication reservation mismatch')
     pulse.check()
     return {'claimed': True, 'run_id': scope['run_id'],
             'staging_attempt': 'COMPLETED',
+            'publication_attempt': 'RESERVED',
+            'publication_contract_digest': reservation['contract_digest'],
             'external_result': 'UNKNOWN',
             'independent_verification': 'PASS',
             'evidence_digest': receipt['evidence_digest'],

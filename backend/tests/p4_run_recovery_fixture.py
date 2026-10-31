@@ -162,11 +162,10 @@ with connect() as conn:
                      (row['intent_id'],)).fetchone())
     publication_attempt = conn.execute('''SELECT * FROM execution_publication_attempts
         WHERE intent_id=%s''', (row['intent_id'],)).fetchone()
-    if mode != 'serve-controller':
-        assert publication_attempt
-        assert publication_attempt['contract'] == publication
-        assert publication_attempt['contract_digest'] == digest(publication)
-        assert publication_attempt['external_result'] == 'UNKNOWN'
+    assert publication_attempt
+    assert publication_attempt['contract'] == publication
+    assert publication_attempt['contract_digest'] == digest(publication)
+    assert publication_attempt['external_result'] == 'UNKNOWN'
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),

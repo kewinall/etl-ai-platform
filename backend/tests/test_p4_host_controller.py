@@ -62,6 +62,14 @@ class Bridge:
                 'evidence_digest': fingerprint, 'external_result': 'UNKNOWN',
                 'final_write': False}
 
+    def reserve(self, task):
+        self.calls.append('reserve')
+        return {'status': 'PUBLICATION_ATTEMPT_RESERVED',
+                'run_id': task['run_id'], 'task_id': task['id'],
+                'epoch': task['epoch'], 'intent_id': self.intent_id,
+                'contract_digest': 'd' * 64, 'external_result': 'UNKNOWN',
+                'final_write': False, 'automatic_replay': False}
+
 
 class Gate:
     def __init__(self, task):
@@ -118,13 +126,15 @@ def test_host_orders_claim_gates_grant_bundle_and_stage(monkeypatch):
                           stage, interval=0.01)
     assert result == {'claimed': True, 'run_id': task['run_id'],
                       'staging_attempt': 'COMPLETED', 'external_result': 'UNKNOWN',
+                      'publication_attempt': 'RESERVED',
+                      'publication_contract_digest': 'd' * 64,
                       'independent_verification': 'PASS', 'automatic_replay': False,
                       'evidence_digest': result['evidence_digest'],
                       'heartbeat_count': result['heartbeat_count']}
     assert result['heartbeat_count'] >= 1
-    assert gate.calls == ['issued', 'started', 'started']
+    assert gate.calls == ['issued', 'started', 'started', 'started']
     assert bridge.calls.index('begin') < bridge.calls.index('prepare')
-    assert bridge.calls[-1] == 'record'
+    assert bridge.calls[-2:] == ['record', 'reserve']
     assert called[0] == 'provision'
     assert called[1][0]['staging_manifest_digest'] == 'a' * 64
     assert called[1][1]['intent_id'] == bridge.intent_id
@@ -202,6 +212,53 @@ def test_host_rejects_unbound_verifier_ack(monkeypatch):
     with pytest.raises(RuntimeError, match='receipt mismatch'):
         host.run_one(bridge, gate, lambda *_: None, stage)
     assert bridge.calls[-1] == 'record'
+
+
+def test_host_never_reserves_if_binding_changes_after_receipt(monkeypatch):
+    task = claim()
+    bridge, gate = Bridge(task), Gate(task)
+    archive(monkeypatch, bridge)
+    original = gate.check_started_task
+    calls = [0]
+
+    def changed(*args):
+        calls[0] += 1
+        row = original(*args)
+        return row if calls[0] < 3 else {**row, 'bound_hpl_sha256': 'c' * 64}
+
+    gate.check_started_task = changed
+
+    def stage(scope, *_args):
+        return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
+                'epoch': scope['epoch'], 'final_write': False,
+                'independent_verification': 'PASS',
+                'evidence': {'synthetic': 'safe'}}
+
+    with pytest.raises(RuntimeError, match='binding changed before reservation'):
+        host.run_one(bridge, gate, lambda *_: None, stage)
+    assert bridge.calls[-1] == 'record'
+
+
+def test_host_rejects_unbound_reservation_reply(monkeypatch):
+    task = claim()
+    bridge, gate = Bridge(task), Gate(task)
+    archive(monkeypatch, bridge)
+    original = bridge.reserve
+
+    def wrong_ack(claimed):
+        return {**original(claimed), 'contract_digest': 'broken'}
+
+    bridge.reserve = wrong_ack
+
+    def stage(scope, *_args):
+        return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
+                'epoch': scope['epoch'], 'final_write': False,
+                'independent_verification': 'PASS',
+                'evidence': {'synthetic': 'safe'}}
+
+    with pytest.raises(RuntimeError, match='reservation mismatch'):
+        host.run_one(bridge, gate, lambda *_: None, stage)
+    assert bridge.calls[-1] == 'reserve'
 
 
 def test_host_idle_and_claim_shape_never_stage():

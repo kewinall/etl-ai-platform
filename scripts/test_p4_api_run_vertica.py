@@ -212,6 +212,7 @@ def run():
                 '-e', 'ETL_AI_P4_WRITE_INTENT=enabled',
                 '-e', 'ETL_AI_P4_STAGING_PREPARE=enabled',
                 '-e', 'ETL_AI_P4_STAGE_RECEIPT=enabled',
+                '-e', 'ETL_AI_P4_PUBLICATION_ATTEMPT=enabled',
                 test_image, 'python', 'tests/p4_run_recovery_fixture.py',
                 'serve-controller'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -308,7 +309,8 @@ def run():
                 result = host_controller.run_one(bridge, gate, provision, stage)
                 if (not result['claimed'] or result['run_id'] != ready['run_id'] or
                         result['heartbeat_count'] < 1 or
-                        result['independent_verification'] != 'PASS'):
+                        result['independent_verification'] != 'PASS' or
+                        result['publication_attempt'] != 'RESERVED'):
                     raise RuntimeError('API Run host controller result rejected')
                 fixture_process.stdin.write('done\n')
                 fixture_process.stdin.flush()
@@ -317,6 +319,8 @@ def run():
                         recovery.get('run_id') != ready['run_id'] or
                         recovery.get('task_id') != ready['task_id'] or
                         recovery.get('verification_digest') != result['evidence_digest'] or
+                        recovery.get('publication_attempt_digest') !=
+                        result['publication_contract_digest'] or
                         not re.fullmatch(r'[0-9a-f]{64}',
                                          recovery.get('publication_contract_digest', ''))):
                     raise RuntimeError('API Run persistent intent/attempt readback failed')
@@ -328,6 +332,7 @@ def run():
                         'staging_rows': observed['staging_rows'],
                         'value_oracle': observed['value_oracle'],
                         'publication_contract_digest': recovery['publication_contract_digest'],
+                        'publication_attempt': result['publication_attempt'],
                         'heartbeat_10s': result['heartbeat_count'], 'final_write': False,
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}
