@@ -43,6 +43,17 @@ def line(process, timeout):
     return json.loads(raw)
 
 
+def wait_log(container, marker, timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = subprocess.run(['docker', 'logs', container],
+                                capture_output=True, check=False)
+        if result.returncode == 0 and marker.encode() in result.stdout:
+            return
+        time.sleep(0.2)
+    raise RuntimeError('isolated P4 transaction marker unavailable')
+
+
 def run_hop(network, folder, scope, worker):
     args = ['docker', 'run', '--rm', '-i', '--pull=never', '--name', worker,
             '--network', network, '--read-only',
@@ -499,6 +510,77 @@ def run():
                         'final_count': final_count,
                         'ledger_count': ledger_count}), file=sys.stderr)
                     raise RuntimeError('P4 T08 lost COMMIT ACK oracle failed')
+                stale_scope = 'c' * 64
+                old_run, new_run = str(uuid4()), str(uuid4())
+                old_worker, new_worker = worker + '-stale-old', worker + '-stale-new'
+
+                def stale_writer(name, run_id, fault):
+                    secret = credential('runner')
+                    try:
+                        return p4_final_ledger._java(
+                            vnet, name, writer_source,
+                            [run_id, stale_scope, contract['staging_table'], fault],
+                            'runner', secret, test_mode=True)
+                    finally:
+                        secret = b''
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    old_future = pool.submit(
+                        stale_writer, old_worker, old_run, 'HOLD_AFTER_FINAL_30S')
+                    try:
+                        wait_log(old_worker, 'P4_HOLD_AFTER_FINAL_STARTED')
+                        password = credential('verifier')
+                        try:
+                            old_uncommitted = p4_final_ledger._java(
+                                vnet, worker, verifier_source,
+                                [old_run, stale_scope], 'verifier', password)
+                        finally:
+                            password = b''
+                        if (old_uncommitted != {
+                                'status': 'VERIFIED_ABSENT', 'final_rows': 0,
+                                'ledger_rows': 0, 'read_only': True} or
+                                admin('SELECT COUNT(*) FROM synthetic.copied;') != '3' or
+                                admin('SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger;') != '3'):
+                            raise RuntimeError('P4 T09 uncommitted rows became visible')
+                        new_future = pool.submit(
+                            stale_writer, new_worker, new_run, 'WAIT_GUARD_MARKER')
+                        wait_log(new_worker, 'P4_GUARD_WAIT_STARTED')
+                        time.sleep(1.5)
+                        if new_future.done():
+                            raise RuntimeError('P4 T09 second writer bypassed live guard')
+                    finally:
+                        subprocess.run(['docker', 'stop', '--time', '1', old_worker],
+                                       capture_output=True, check=False)
+                    old_outcome = old_future.result(timeout=30)
+                    new_outcome = new_future.result(timeout=30)
+                password = credential('verifier')
+                try:
+                    old_scope_conflict = p4_final_ledger._java(
+                        vnet, worker, verifier_source,
+                        [old_run, stale_scope], 'verifier', password)
+                    new_committed = p4_final_ledger._java(
+                        vnet, worker, verifier_source,
+                        [new_run, stale_scope], 'verifier', password)
+                finally:
+                    password = b''
+                if (old_outcome.get('status') != 'PROGRAM_FAILED' or
+                        new_outcome != {'status': 'COMMIT_ACKNOWLEDGED'} or
+                        old_scope_conflict.get('status') != 'PROGRAM_FAILED' or
+                        admin("SELECT COUNT(*) FROM synthetic.copied WHERE "
+                              "_etl_batch_key='" + old_run + "';") != '0' or
+                        admin("SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger "
+                              "WHERE batch_key='" + old_run + "';") != '0' or
+                        new_committed != {'status': 'VERIFIED_COMMITTED',
+                                          'final_rows': 1, 'ledger_rows': 1,
+                                          'read_only': True} or
+                        admin('SELECT COUNT(*) FROM synthetic.copied;') != '4' or
+                        admin('SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger;') != '4' or
+                        p0_final_counts() != baseline):
+                    print('P4_T09_DIAGNOSTIC|' + json.dumps({
+                        'old_writer': old_outcome, 'new_writer': new_outcome,
+                        'old_scope': old_scope_conflict,
+                        'new_scope': new_committed}), file=sys.stderr)
+                    raise RuntimeError('P4 T09 physical stale transaction oracle failed')
                 fixture_process.stdin.write(json.dumps({
                     'command': 'done',
                     'task_id': bridge.claimed['id'],
@@ -539,6 +621,7 @@ def run():
                         't08_lost_commit_ack_no_rewrite': 'PASS',
                         't09_stale_worker_fenced': 'PASS',
                         't09_new_hop_blocked': 'PASS',
+                        't09_physical_stale_transaction': 'PASS',
                         'final_write': True, 'external_result': 'UNKNOWN',
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}
@@ -546,7 +629,8 @@ def run():
                 stop_watch.set()
                 watcher.join(timeout=3)
                 for name in (worker, worker + '-race-0', worker + '-race-1',
-                             worker + '-ack-proxy'):
+                             worker + '-ack-proxy', worker + '-stale-old',
+                             worker + '-stale-new'):
                     subprocess.run(['docker', 'stop', '--time', '1', name],
                                    capture_output=True, check=False)
                 if lab_started and inspect()['State']['Running'] and created_table:
@@ -573,6 +657,9 @@ def run():
                            capture_output=True, check=False)
             subprocess.run(['docker', 'rm', '-f', worker + '-ack-proxy'],
                            capture_output=True, check=False)
+            subprocess.run(['docker', 'stop', '--time', '1', worker + '-stale-old',
+                            worker + '-stale-new'], capture_output=True,
+                           check=False)
             subprocess.run(['docker', 'rm', '-f', fixture, db],
                            capture_output=True, check=False)
             if lab_connected:

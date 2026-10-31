@@ -31,7 +31,11 @@ class P4FinalWriter {
                 && "isolated".equals(System.getenv("ETL_AI_P4_TEST_ONLY"));
         boolean lostAck = args.length == 4 && "DROP_COMMIT_ACK".equals(args[3])
                 && "isolated".equals(System.getenv("ETL_AI_P4_TEST_ONLY"));
-        require(args.length == 3 || fault || hold || lostAck);
+        boolean holdAfterFinal = args.length == 4 && "HOLD_AFTER_FINAL_30S".equals(args[3])
+                && "isolated".equals(System.getenv("ETL_AI_P4_TEST_ONLY"));
+        boolean waitGuard = args.length == 4 && "WAIT_GUARD_MARKER".equals(args[3])
+                && "isolated".equals(System.getenv("ETL_AI_P4_TEST_ONLY"));
+        require(args.length == 3 || fault || hold || lostAck || holdAfterFinal || waitGuard);
         String password = new BufferedReader(new InputStreamReader(System.in)).readLine();
         require(password != null && !password.isEmpty() && password.length() <= 128);
         Class.forName("com.vertica.jdbc.Driver");
@@ -48,6 +52,10 @@ class P4FinalWriter {
             boolean commitStarted = false;
             String phase = "guard";
             try {
+                if (waitGuard) {
+                    System.out.println("P4_GUARD_WAIT_STARTED");
+                    System.out.flush();
+                }
                 try (PreparedStatement guard = connection.prepareStatement(
                         "UPDATE " + GUARD + " SET generation=generation+1 " +
                         "WHERE scope='synthetic.copied'")) {
@@ -108,6 +116,11 @@ class P4FinalWriter {
                     connection.rollback();
                     System.out.println("{\"status\":\"ROLLED_BACK_BEFORE_LEDGER\"}");
                     return;
+                }
+                if (holdAfterFinal) {
+                    System.out.println("P4_HOLD_AFTER_FINAL_STARTED");
+                    System.out.flush();
+                    Thread.sleep(30000);
                 }
                 phase = "ledger_insert";
                 try (PreparedStatement ledger = connection.prepareStatement(
