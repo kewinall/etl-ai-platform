@@ -17,11 +17,13 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import p4_execution_gate as gate_sql
 import p4_final_ledger
 import p4_host_controller as host_controller
+import p4_reconciliation_host
 from p4_verifier_probe import FLOOR_KIB, IMAGE, LAB, inspect, memory_kib
 from test_p4_staging_vertica import admin, command, credential, p0_final_counts
 
@@ -39,7 +41,10 @@ def line(process, timeout):
         kinds = re.findall(r'^([A-Za-z_]+(?:Error|Exception)):', diagnostic,
                            re.MULTILINE)
         kind = kinds[-1] if kinds else 'unknown'
-        raise RuntimeError('API Run fixture stopped early (' + kind + ')')
+        locations = re.findall(r'File "([^"]+)", line (\d+)', diagnostic)
+        location = locations[-1] if locations else ('unknown', '0')
+        raise RuntimeError('API Run fixture stopped early (' + kind + ' at '
+                           + location[0].rsplit('/', 1)[-1] + ':' + location[1] + ')')
     return json.loads(raw)
 
 
@@ -179,6 +184,7 @@ def run():
     networks = []
     lab_started = lab_connected = False
     fixture_process = None
+    ready = None
     table = None
     created_table = False
     created_physical = []
@@ -194,6 +200,11 @@ def run():
                 violation.set()
                 subprocess.run(['docker', 'stop', '--time', '1', worker],
                                capture_output=True, check=False)
+                if ready is not None:
+                    subprocess.run(['docker', 'stop', '--time', '1',
+                                    p4_final_ledger.writer_container_name(
+                                        ready['task_id'])],
+                                   capture_output=True, check=False)
                 subprocess.run(['docker', 'stop', '--time', '1', LAB],
                                capture_output=True, check=False)
                 return
@@ -234,6 +245,7 @@ def run():
                 '-e', 'ETL_AI_P4_STAGE_RECEIPT=enabled',
                 '-e', 'ETL_AI_P4_PUBLICATION_ATTEMPT=enabled',
                 '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled',
+                '-e', 'ETL_AI_P4_RECONCILE_OBSERVER=enabled',
                 test_image, 'python', 'tests/p4_run_recovery_fixture.py',
                 'serve-controller'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -589,6 +601,44 @@ def run():
                     'lease_token': bridge.claimed['lease_token'],
                 }) + '\n')
                 fixture_process.stdin.flush()
+                reconciliation_ready = line(fixture_process, 20)['reconciliation_ready']
+                if reconciliation_ready['task_id'] != ready['task_id']:
+                    raise RuntimeError('P4 reconciliation request scope changed')
+                fixed_writer = p4_final_ledger.writer_container_name(ready['task_id'])
+                command(['docker', 'create', '--name', fixed_writer,
+                         '--entrypoint', 'true', IMAGE])
+                try:
+                    try:
+                        p4_reconciliation_host.observe_committed(
+                            bridge, ready['task_id'], vnet,
+                            lambda: credential('verifier'))
+                    except RuntimeError as error:
+                        if 'old final writer still exists' not in str(error):
+                            raise
+                    else:
+                        raise RuntimeError('P4 observer accepted an existing old writer')
+                finally:
+                    command(['docker', 'rm', fixed_writer])
+                with patch.object(p4_final_ledger, '_java', return_value={
+                        'status': 'VERIFIED_ABSENT', 'final_rows': 0,
+                        'ledger_rows': 0, 'read_only': True}):
+                    try:
+                        p4_reconciliation_host.observe_committed(
+                            bridge, ready['task_id'], vnet,
+                            lambda: credential('verifier'))
+                    except RuntimeError as error:
+                        if 'retain UNKNOWN' not in str(error):
+                            raise
+                    else:
+                        raise RuntimeError('P4 observer accepted absent external rows')
+                proof = p4_reconciliation_host.observe_committed(
+                    bridge, ready['task_id'], vnet,
+                    lambda: credential('verifier'))
+                fixture_process.stdin.write(json.dumps({
+                    'command': 'observed',
+                    'proof_id': proof['proof_id'],
+                    'proof_digest': proof['evidence_digest']}) + '\n')
+                fixture_process.stdin.flush()
                 recovery = line(fixture_process, 20)
                 if (recovery.get('grant_state') != 'CONSUMED' or
                         recovery.get('run_id') != ready['run_id'] or
@@ -600,6 +650,9 @@ def run():
                         result['final_evidence_digest'] or
                         recovery.get('t09_stale_worker_fenced') != 'PASS' or
                         recovery.get('t09_new_hop_blocked') != 'PASS' or
+                        recovery.get('t09_reobserved_committed') != 'PASS' or
+                        recovery.get('t09_human_confirmed') != 'PASS' or
+                        recovery.get('t09_slot_released_after_proof') != 'PASS' or
                         not re.fullmatch(r'[0-9a-f]{64}',
                                          recovery.get('publication_contract_digest', ''))):
                     raise RuntimeError('API Run persistent intent/attempt readback failed')
@@ -622,6 +675,9 @@ def run():
                         't09_stale_worker_fenced': 'PASS',
                         't09_new_hop_blocked': 'PASS',
                         't09_physical_stale_transaction': 'PASS',
+                        't09_reobserved_committed': 'PASS',
+                        't09_human_confirmed': 'PASS',
+                        't09_slot_released_after_proof': 'PASS',
                         'final_write': True, 'external_result': 'UNKNOWN',
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}
@@ -655,6 +711,11 @@ def run():
                     fixture_process.kill()
             subprocess.run(['docker', 'stop', '--time', '1', worker],
                            capture_output=True, check=False)
+            if ready is not None:
+                subprocess.run(['docker', 'stop', '--time', '1',
+                                p4_final_ledger.writer_container_name(
+                                    ready['task_id'])],
+                               capture_output=True, check=False)
             subprocess.run(['docker', 'rm', '-f', worker + '-ack-proxy'],
                            capture_output=True, check=False)
             subprocess.run(['docker', 'stop', '--time', '1', worker + '-stale-old',

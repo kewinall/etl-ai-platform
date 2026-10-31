@@ -3,12 +3,144 @@
 A request keeps the queue slot. A separate trusted observation and human
 confirmation must establish the external outcome before terminal state.
 """
+import os
 from uuid import UUID, uuid4
 
-from app import queue
+from psycopg.types.json import Jsonb
+
+from app import p4_final_verification, queue
 from app.access import authorize_data, authorize_environment
-from app.contracts import DomainError
+from app.contracts import DomainError, digest
+from app.db import connect
 from app.events import emit
+from app.p4_staging_verification import IMAGE_SHA256, PROFILE
+
+OBSERVATION_FIELDS = frozenset({
+    'profile', 'project_id', 'run_id', 'task_id', 'epoch', 'worker_id',
+    'request_id', 'intent_id', 'contract_digest', 'scope_key',
+    'final_evidence_digest', 'verifier_image_sha256',
+    'verifier_program_sha256', 'final_rows', 'ledger_rows', 'read_only',
+    'verdict', 'writer_container_name', 'writer_process_state',
+    'automatic_replay',
+})
+
+
+def _observer_enabled():
+    if os.environ.get('ETL_AI_P4_RECONCILE_OBSERVER') != 'enabled':
+        raise DomainError(409, 'CAPABILITY_NOT_READY',
+                          'P4 可信核對程序尚未開放。')
+
+
+def _basis(conn, task_id):
+    queue.lock_control(conn)
+    queue.expire(conn)
+    task = conn.execute('SELECT * FROM queue_tasks WHERE id=%s FOR UPDATE',
+                        (task_id,)).fetchone()
+    if (not task or task['status'] != 'UNKNOWN' or task['purpose'] != 'P4_EXECUTION'
+            or task['kind'] != 'HOP' or not task['run_id'] or not task['worker_id']):
+        raise DomainError(409, 'P4_RECONCILIATION_NOT_UNKNOWN',
+                          '找不到可核對的失聯試用工作。')
+    request = conn.execute('''SELECT * FROM execution_reconciliation_requests
+        WHERE project_id=%s AND task_id=%s''',
+        (task['project_id'], task_id)).fetchone()
+    attempt = conn.execute('''SELECT * FROM execution_publication_attempts
+        WHERE project_id=%s AND task_id=%s''',
+        (task['project_id'], task_id)).fetchone()
+    final = conn.execute('''SELECT * FROM execution_final_verifications
+        WHERE project_id=%s AND task_id=%s''',
+        (task['project_id'], task_id)).fetchone()
+    if (not request or not attempt
+            or request['run_id'] != task['run_id']
+            or request['worker_id'] != task['worker_id']
+            or request['epoch'] != task['epoch']
+            or attempt['run_id'] != task['run_id']
+            or attempt['worker_id'] != task['worker_id']
+            or attempt['epoch'] != task['epoch']
+            or attempt['contract_digest'] != digest(attempt['contract'])
+            or attempt['contract']['scope_key'] != attempt['scope_digest']
+            or (final is not None and (
+                final['intent_id'] != attempt['intent_id']
+                or final['run_id'] != task['run_id']
+                or final['worker_id'] != task['worker_id']
+                or final['epoch'] != task['epoch']
+                or final['contract_digest'] != attempt['contract_digest']
+                or final['evidence_digest'] != digest(final['evidence'])))):
+        raise DomainError(409, 'P4_RECONCILIATION_SCOPE_CHANGED',
+                          '失聯工作與一次性發布證據不一致。')
+    return task, request, attempt, final
+
+
+def observation_scope(task_id: UUID):
+    """Internal host bridge only: pin the exact immutable scope before probing."""
+    _observer_enabled()
+    with connect() as conn:
+        task, request, attempt, final = _basis(conn, task_id)
+        return {
+            'profile': PROFILE, 'project_id': str(task['project_id']),
+            'run_id': str(task['run_id']), 'task_id': str(task_id),
+            'epoch': task['epoch'], 'worker_id': str(task['worker_id']),
+            'request_id': str(request['id']), 'intent_id': str(attempt['intent_id']),
+            'contract_digest': attempt['contract_digest'],
+            'scope_key': attempt['scope_digest'],
+            'final_evidence_digest': final['evidence_digest'] if final else None,
+        }
+
+
+def record_observation(task_id: UUID, evidence: dict):
+    """Internal host bridge only; no user API may submit an external verdict."""
+    _observer_enabled()
+    if not isinstance(evidence, dict) or set(evidence) != OBSERVATION_FIELDS:
+        raise DomainError(409, 'P4_OBSERVATION_INVALID', '核對證據格式不正確。')
+    with connect() as conn:
+        task, request, attempt, final = _basis(conn, task_id)
+        expected = {
+            'profile': PROFILE, 'project_id': str(task['project_id']),
+            'run_id': str(task['run_id']), 'task_id': str(task_id),
+            'epoch': task['epoch'], 'worker_id': str(task['worker_id']),
+            'request_id': str(request['id']), 'intent_id': str(attempt['intent_id']),
+            'contract_digest': attempt['contract_digest'],
+            'scope_key': attempt['scope_digest'],
+            'final_evidence_digest': final['evidence_digest'] if final else None,
+            'verifier_image_sha256': IMAGE_SHA256,
+            'verifier_program_sha256': p4_final_verification.PROGRAM_SHA256,
+            'final_rows': 1, 'ledger_rows': 1, 'read_only': True,
+            'verdict': 'VERIFIED_COMMITTED',
+            'writer_container_name': 'etl-ai-p4-final-' + task_id.hex,
+            'writer_process_state': 'ABSENT', 'automatic_replay': False,
+        }
+        if evidence != expected:
+            raise DomainError(409, 'P4_OBSERVATION_INVALID',
+                              '核對證據與固定發布範圍或外部結果不一致。')
+        fingerprint = digest(evidence)
+        previous = conn.execute('''SELECT id,evidence_digest,evidence,
+            observed_at>now()-interval '5 minutes' fresh
+            FROM execution_reconciliation_observations
+            WHERE request_id=%s ORDER BY observed_at DESC,id DESC LIMIT 1''',
+            (request['id'],)).fetchone()
+        if previous and previous['fresh']:
+            if previous['evidence_digest'] != fingerprint or previous['evidence'] != evidence:
+                raise DomainError(409, 'P4_OBSERVATION_CONFLICT',
+                                  '已有不同的有效核對證據，請保留現場。')
+            return {'status': 'VERIFIED_COMMITTED', 'task_status': 'UNKNOWN',
+                    'proof_id': str(previous['id']),
+                    'evidence_digest': fingerprint, 'automatic_replay': False}
+        proof_id = uuid4()
+        conn.execute('''INSERT INTO execution_reconciliation_observations
+            (id,request_id,project_id,run_id,task_id,intent_id,epoch,worker_id,
+             contract_digest,evidence,evidence_digest,verdict)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'VERIFIED_COMMITTED')''',
+            (proof_id, request['id'], task['project_id'], task['run_id'], task_id,
+             attempt['intent_id'], task['epoch'], task['worker_id'],
+             attempt['contract_digest'], Jsonb(evidence), fingerprint))
+        emit(conn, None, task['project_id'], 'p4_reconciliation_observed',
+             request['id'], {'task_id': str(task_id), 'run_id': str(task['run_id']),
+                             'evidence_digest': fingerprint,
+                             'external_result': 'VERIFIED_COMMITTED',
+                             'origin': 'trusted_host_observer'},
+             recipients=[request['requested_by'], task['created_by']])
+        return {'status': 'VERIFIED_COMMITTED', 'task_status': 'UNKNOWN',
+                'proof_id': str(proof_id), 'evidence_digest': fingerprint,
+                'automatic_replay': False}
 
 
 def _task(conn, actor, project_id: UUID, task_id: UUID, *, lock=False):
@@ -64,6 +196,43 @@ def request(conn, actor, task, reason: str):
             'task_status': 'UNKNOWN', 'automatic_replay': False}
 
 
+def confirm_committed(conn, actor, task, proof_id: UUID,
+                      proof_digest: str, reason: str):
+    """Human confirmation under queue lock; never infer an absent result."""
+    current, request, attempt, final = _basis(conn, task['id'])
+    proof = conn.execute('''SELECT * FROM execution_reconciliation_observations
+        WHERE project_id=%s AND request_id=%s AND id=%s
+        AND observed_at>now()-interval '5 minutes' FOR SHARE''',
+        (task['project_id'], request['id'], proof_id)).fetchone()
+    if (not proof or proof['evidence_digest'] != proof_digest
+            or proof['evidence_digest'] != digest(proof['evidence'])
+            or proof['task_id'] != current['id']
+            or proof['run_id'] != current['run_id']
+            or proof['epoch'] != current['epoch']
+            or proof['worker_id'] != current['worker_id']
+            or proof['intent_id'] != attempt['intent_id']
+            or proof['contract_digest'] != attempt['contract_digest']
+            or proof['evidence']['final_evidence_digest'] != (
+                final['evidence_digest'] if final else None)
+            or proof['verdict'] != 'VERIFIED_COMMITTED'):
+        raise DomainError(409, 'P4_RECONCILIATION_PROOF_REQUIRED',
+                          '獨立核對證據缺少、已過期或與目前工作不一致。')
+    conn.execute('''UPDATE queue_tasks SET status='SUCCEEDED',epoch=epoch+1,
+        lease_digest=NULL,finished_at=now(),reconciliation=%s WHERE id=%s''',
+        (reason, task['id']))
+    emit(conn, actor.id, task['project_id'], 'p4_reconciliation_committed',
+         request['id'], {'run_id': str(task['run_id']),
+                         'task_id': str(task['id']),
+                         'proof_id': str(proof_id),
+                         'proof_digest': proof_digest,
+                         'external_result': 'VERIFIED_COMMITTED',
+                         'automatic_replay': False},
+         recipients=[actor.id, task['created_by']])
+    return {'status': 'SUCCEEDED', 'external_result': 'VERIFIED_COMMITTED',
+            'proof_id': str(proof_id), 'proof_digest': proof_digest,
+            'automatic_replay': False}
+
+
 def detail(conn, actor, project_id: UUID, task_id: UUID):
     task = _task(conn, actor, project_id, task_id)
     row = conn.execute('''SELECT id,run_id,task_id,epoch,requested_by,reason,created_at
@@ -72,9 +241,19 @@ def detail(conn, actor, project_id: UUID, task_id: UUID):
     if not row:
         return {'requested': False, 'task_status': task['status'],
                 'automatic_replay': False}
+    proof = conn.execute('''SELECT id,evidence_digest,observed_at,verdict,
+        observed_at>now()-interval '5 minutes' fresh
+        FROM execution_reconciliation_observations
+        WHERE project_id=%s AND request_id=%s
+        ORDER BY observed_at DESC,id DESC LIMIT 1''',
+        (project_id, row['id'])).fetchone()
     return {'requested': True, 'request_id': str(row['id']),
             'run_id': str(row['run_id']), 'task_id': str(row['task_id']),
             'epoch': row['epoch'], 'requested_by': str(row['requested_by']),
             'reason': row['reason'], 'created_at': row['created_at'],
-            'status': 'AWAITING_EXTERNAL_PROOF',
+            'status': ('VERIFIED_COMMITTED' if proof and proof['fresh']
+                       else 'AWAITING_EXTERNAL_PROOF'),
+            'proof_id': str(proof['id']) if proof else None,
+            'proof_digest': proof['evidence_digest'] if proof else None,
+            'proof_observed_at': proof['observed_at'] if proof else None,
             'task_status': task['status'], 'automatic_replay': False}

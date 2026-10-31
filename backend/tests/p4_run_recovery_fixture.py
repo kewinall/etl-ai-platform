@@ -11,6 +11,7 @@ import psycopg
 from app import (
     p4_final_verification,
     p4_publication_attempt,
+    p4_reconciliation,
     p4_staging_attempt,
     p4_staging_verification,
     p4_write_intent,
@@ -131,6 +132,42 @@ if mode in {'seed', 'serve', 'serve-controller'}:
                 raise RuntimeError('P4 T09 stale final receipt accepted')
             t09 = {'t09_stale_worker_fenced': 'PASS',
                    't09_new_hop_blocked': 'PASS'}
+            requested = operator.post(
+                base + f'/queue/{completion["task_id"]}/reconciliation-p4',
+                json={'reason': '失聯外部提交狀態須重新獨立核對。'},
+                headers={'Idempotency-Key': 'p4-e2e-reconciliation-request'})
+            assert requested.status_code == 201, requested.text
+            print(json.dumps({'reconciliation_ready': {
+                'task_id': completion['task_id'],
+                'request_id': requested.json()['request_id']}}), flush=True)
+            observed = json.loads(sys.stdin.readline())
+            assert observed.get('command') == 'observed'
+            detail = operator.get(base + f'/queue/{completion["task_id"]}/reconciliation-p4')
+            assert detail.status_code == 200, detail.text
+            assert detail.json()['status'] == 'VERIFIED_COMMITTED'
+            assert detail.json()['proof_id'] == observed['proof_id']
+            assert detail.json()['proof_digest'] == observed['proof_digest']
+            confirmed = operator.post(
+                base + f'/queue/{completion["task_id"]}/reconciliation-p4/confirm',
+                json={'proof_id': observed['proof_id'],
+                      'proof_digest': observed['proof_digest'],
+                      'reason': '舊 writer 已停止，獨立核對 final 與 ledger 各一筆。'},
+                headers={'Idempotency-Key': 'p4-e2e-reconciliation-confirm'})
+            assert confirmed.status_code == 200, confirmed.text
+            assert confirmed.json()['status'] == 'SUCCEEDED'
+            next_hop = queue.claim('HOP', uuid4(), 'CONTROLLED_TEST')
+            assert next_hop and str(next_hop['id']) == pending.json()['id']
+            try:
+                queue.worker_update(UUID(completion['task_id']),
+                                    UUID(completion['worker_id']),
+                                    completion['epoch'], completion['lease_token'])
+            except DomainError as error:
+                assert error.code == 'WORKER_FENCED'
+            else:
+                raise RuntimeError('P4 old worker revived after confirmation')
+            t09.update(t09_reobserved_committed='PASS',
+                       t09_human_confirmed='PASS',
+                       t09_slot_released_after_proof='PASS')
             operator.close()
             owner.close()
             platform.close()
@@ -204,6 +241,21 @@ if mode in {'seed', 'serve', 'serve-controller'}:
                 headers={'Idempotency-Key': 'p4-restore-reconciliation'})
             assert requested.status_code == 201, requested.text
             assert requested.json()['status'] == 'AWAITING_EXTERNAL_PROOF'
+            # Backup-only synthetic receipt. The isolated Vertica test runs
+            # the real stopped-writer and verifier path separately.
+            os.environ['ETL_AI_P4_RECONCILE_OBSERVER'] = 'enabled'
+            scope = p4_reconciliation.observation_scope(claimed['id'])
+            proof = p4_reconciliation.record_observation(claimed['id'], {
+                **scope,
+                'verifier_image_sha256': p4_final_verification.IMAGE_SHA256,
+                'verifier_program_sha256': p4_final_verification.PROGRAM_SHA256,
+                'final_rows': 1, 'ledger_rows': 1, 'read_only': True,
+                'verdict': 'VERIFIED_COMMITTED',
+                'writer_container_name': 'etl-ai-p4-final-' + claimed['id'].hex,
+                'writer_process_state': 'ABSENT',
+                'automatic_replay': False,
+            })
+            assert proof['status'] == 'VERIFIED_COMMITTED'
             operator.close()
             owner.close()
             platform.close()
@@ -221,7 +273,8 @@ with connect() as conn:
         JOIN execution_staging_attempts s ON s.intent_id=w.id AND s.run_id=r.id''').fetchall()
     assert len(rows) == 1
     row = rows[0]
-    assert row['state'] == 'CONSUMED' and row['status'] == 'UNKNOWN'
+    assert row['state'] == 'CONSUMED'
+    assert row['status'] == ('SUCCEEDED' if mode == 'serve-controller' else 'UNKNOWN')
     assert row['consumed_at'] and row['epoch'] == 1
     assert row['run_fingerprint'] == row['fingerprint']
     assert row['snapshot']['scope']['table'] == 'copied'
@@ -255,12 +308,21 @@ with connect() as conn:
         FROM execution_reconciliation_requests WHERE task_id=%s''',
         (row['task_id'],)).fetchone()
     if mode == 'serve-controller':
-        assert request is None
+        assert request and request['run_id'] == row['id']
+        assert row['status'] == 'SUCCEEDED'
+        proof = conn.execute('''SELECT * FROM execution_reconciliation_observations
+            WHERE request_id=%s''', (request['id'],)).fetchone()
+        assert proof and proof['evidence_digest'] == digest(proof['evidence'])
+        assert proof['verdict'] == 'VERIFIED_COMMITTED'
     else:
         assert request and request['run_id'] == row['id']
         assert request['task_id'] == row['task_id']
         assert request['epoch'] == row['epoch']
         assert request['worker_id'] == row['worker_id']
+        proof = conn.execute('''SELECT * FROM execution_reconciliation_observations
+            WHERE request_id=%s''', (request['id'],)).fetchone()
+        assert proof and proof['evidence_digest'] == digest(proof['evidence'])
+        assert proof['verdict'] == 'VERIFIED_COMMITTED'
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),

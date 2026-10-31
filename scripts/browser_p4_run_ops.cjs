@@ -45,6 +45,7 @@ const crypto = require('node:crypto')
     await page.getByRole('button', { name: '作業與修訂', exact: true }).click()
     await page.getByLabel('新增作業名稱').fill('Run 試用作業')
     await page.getByRole('button', { name: '建立作業', exact: true }).click()
+    await page.getByText('載入作業…').waitFor({ state: 'hidden' })
     try { await page.getByLabel('您希望完成什麼工作？').fill('使用合成來源驗證一次受控執行流程。') }
     catch (error) { console.error((await page.locator('#workspace-main').innerText()).slice(0, 2200), errors); throw error }
     await page.getByLabel('預期成果與目標').fill('產生合成測試結果。')
@@ -73,8 +74,65 @@ const crypto = require('node:crypto')
     await page.keyboard.press('Enter')
     await runs.getByText('此作業與環境尚無執行確認。').waitFor()
     await page.screenshot({ path: path.join(state, 'p4-run-blocked-390.png'), fullPage: true })
+    // The live trial keeps P4 dispatch off. Exercise the conditional UI with
+    // scoped synthetic responses; backend authorization is tested separately.
+    const projectId = await page.getByLabel('目前專案').inputValue()
+    const environmentId = await page.getByLabel('目前環境').inputValue()
+    const taskId = crypto.randomUUID()
+    const proofId = crypto.randomUUID()
+    const proofDigest = 'a'.repeat(64)
+    const task = { id: taskId, job_id: jobValue, kind: 'HOP', status: 'UNKNOWN',
+      sequence: 1, purpose: 'P4_EXECUTION', environment_id: environmentId,
+      run_id: crypto.randomUUID() }
+    let phase = 'unrequested'
+    let requestSent = false
+    let confirmationSent = false
+    const queuePath = `/api/projects/${projectId}/queue`
+    await page.route(`**${queuePath}`, async route => {
+      if (route.request().method() !== 'GET') return route.continue()
+      const response = await route.fetch()
+      const body = await response.json()
+      await route.fulfill({ response, json: { ...body, items: [task] } })
+    })
+    await page.route(new RegExp(`${queuePath}/${taskId}/reconciliation-p4$`), async route => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON()
+        assert(body.reason.length >= 10)
+        requestSent = true; phase = 'proof'
+        return route.fulfill({ status: 201, json: { status: 'AWAITING_EXTERNAL_PROOF' } })
+      }
+      return route.fulfill({ status: 200, json: phase === 'proof' ? {
+        requested: true, status: 'VERIFIED_COMMITTED', task_status: 'UNKNOWN',
+        proof_id: proofId, proof_digest: proofDigest,
+        proof_observed_at: new Date().toISOString() } :
+      { requested: false, task_status: 'UNKNOWN' } })
+    })
+    await page.route(`**${queuePath}/${taskId}/reconciliation-p4/confirm`, async route => {
+      const body = route.request().postDataJSON()
+      assert.equal(body.proof_id, proofId)
+      assert.equal(body.proof_digest, proofDigest)
+      assert(body.reason.length >= 10)
+      confirmationSent = true; task.status = 'SUCCEEDED'
+      await route.fulfill({ status: 200, json: { status: 'SUCCEEDED' } })
+    })
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.getByRole('button', { name: '更新工作狀態' }).click()
+    await page.getByLabel('人工核對原因（至少 10 字）').fill('失聯工作需要獨立核對外部結果。')
+    await page.getByRole('button', { name: '申請人工核對' }).focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('button', { name: '確認已提交並結案' }).waitFor()
+    await page.screenshot({ path: path.join(state, 'p4-reconciliation-proof-1280.png'), fullPage: true })
+    await page.setViewportSize({ width: 390, height: 844 })
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'P4 reconciliation horizontal overflow')
+    await page.getByLabel('人工確認理由（至少 10 字）').fill('獨立證據確認 final 與 ledger 各一筆。')
+    await page.getByRole('button', { name: '確認已提交並結案' }).focus()
+    await page.keyboard.press('Enter')
+    await page.getByText('試用執行已核對完成').waitFor()
+    await page.screenshot({ path: path.join(state, 'p4-reconciliation-closed-390.png'), fullPage: true })
+    assert(requestSent && confirmationSent)
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ status: 'PASS', viewport: [1280, 390], keyboard: true,
-      s4_missing_evidence_blocked: true, run_issuance_blocked: true, errors }))
+      s4_missing_evidence_blocked: true, run_issuance_blocked: true,
+      reconciliation_ui: 'PASS', errors }))
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

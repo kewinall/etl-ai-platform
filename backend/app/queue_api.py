@@ -31,6 +31,12 @@ class P4ReconciliationRequestInput(BaseModel):
     reason: str = Field(min_length=10, max_length=2000, pattern=r'\S')
 
 
+class P4ReconciliationConfirmInput(BaseModel):
+    proof_id: UUID
+    proof_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+    reason: str = Field(min_length=10, max_length=2000, pattern=r'\S')
+
+
 @router.get('')
 def tasks(project_id: UUID, actor: Identity):
     with connect() as conn:
@@ -97,3 +103,23 @@ def request_p4_reconciliation(project_id: UUID, task_id: UUID,
         'operation': 'request_p4_reconciliation', 'project_id': str(project_id),
         'task_id': str(task_id), 'reason': data.reason}, check,
         lambda c: p4_reconciliation.request(c, actor, context['task'], data.reason))
+
+
+@router.post('/{task_id}/reconciliation-p4/confirm')
+def confirm_p4_reconciliation(project_id: UUID, task_id: UUID,
+                              data: P4ReconciliationConfirmInput,
+                              actor: Identity, key: Key=None):
+    context = {}
+
+    def check(conn):
+        queue.lock_control(conn)
+        queue.expire(conn)
+        context['task'] = p4_reconciliation._task(
+            conn, actor, project_id, task_id, lock=True)
+
+    return service.control_command(actor, key, {
+        'operation': 'confirm_p4_reconciliation', 'project_id': str(project_id),
+        'task_id': str(task_id), **data.model_dump(mode='json')}, check,
+        lambda c: p4_reconciliation.confirm_committed(
+            c, actor, context['task'], data.proof_id,
+            data.proof_digest, data.reason))

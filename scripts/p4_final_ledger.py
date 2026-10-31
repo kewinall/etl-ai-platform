@@ -78,6 +78,13 @@ def _fixed_source(name, expected):
     return path
 
 
+def writer_container_name(task_id):
+    """One stable Docker name lets reconciliation identify the old writer."""
+    if not _uuid(task_id):
+        raise RuntimeError('P4 writer task identity invalid')
+    return 'etl-ai-p4-final-' + UUID(task_id).hex
+
+
 def _java(network, name, source, args, role, password, *, test_mode=False):
     if role not in {'runner', 'verifier'} or not 1 <= len(password) <= 128 or (
             b'\n' in password or b'\r' in password):
@@ -140,7 +147,7 @@ def publish_once(network, worker, scope, reservation, password_for, pulse):
     pulse()
     password = password_for('runner')
     try:
-        written = _java(network, worker, writer,
+        written = _java(network, writer_container_name(contract['task_id']), writer,
                         [contract['run_id'], contract['scope_key'],
                          contract['staging_table']], 'runner', password)
     finally:
