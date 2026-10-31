@@ -1,13 +1,14 @@
-"""Seed and independently verify a nonempty P4 Run, grant, and queued task."""
+"""Seed and independently verify one consumed P4 grant and write intent."""
 import json
 import os
 import secrets
 import sys
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
-from app import execution_runs
+from app import p4_write_intent, queue
 from app.db import connect
 from app.identity import bootstrap_token
 from app.migrate import migrate
@@ -69,21 +70,32 @@ if mode == 'seed':
             'environment_id': run['environment_id'], 'kind': 'HOP',
             'purpose': 'EXECUTE', 'run_id': run['id']})
         assert response.status_code == 201, response.text
+        claimed = queue.claim('HOP', uuid4(), 'P4_EXECUTION')
+        assert claimed and str(claimed['id']) == response.json()['id']
+        os.environ['ETL_AI_P4_WRITE_INTENT'] = 'enabled'
+        intent = p4_write_intent.begin_write(claimed['id'],claimed['worker_id'],
+                                             claimed['epoch'],claimed['lease_token'])
+        assert intent['grant_consumed'] and intent['external_result'] == 'UNKNOWN'
         operator.close()
         owner.close()
         platform.close()
 
 with connect() as conn:
     rows = conn.execute('''SELECT r.id,r.project_id,r.fingerprint,g.state,g.expires_at,
-        t.id task_id,t.status,t.connection_id
+        g.consumed_at,t.id task_id,t.status,t.connection_id,
+        w.id intent_id,w.epoch,w.worker_id,w.run_fingerprint
         FROM execution_runs r JOIN execution_grants g ON g.run_id=r.id
-        JOIN queue_tasks t ON t.run_id=r.id''').fetchall()
+        JOIN queue_tasks t ON t.run_id=r.id
+        JOIN execution_write_intents w ON w.run_id=r.id AND w.task_id=t.id''').fetchall()
     assert len(rows) == 1
     row = rows[0]
-    assert row['state'] == 'ISSUED' and row['status'] == 'QUEUED'
-    execution_runs.eligible(conn, row['project_id'], row['id'])
+    assert row['state'] == 'CONSUMED' and row['status'] == 'RUNNING'
+    assert row['consumed_at'] and row['epoch'] == 1
+    assert row['run_fingerprint'] == row['fingerprint']
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
         'task_id': str(row['task_id']), 'task_status': row['status'],
+        'intent_id': str(row['intent_id']), 'worker_id': str(row['worker_id']),
+        'epoch': row['epoch'], 'consumed_at': row['consumed_at'].isoformat(),
         'connection_id': str(row['connection_id'])}, sort_keys=True))

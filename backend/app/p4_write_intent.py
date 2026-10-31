@@ -1,0 +1,79 @@
+"""Consume one P4 grant with an immutable intent immediately before a writer.
+
+No external write is performed here. The caller must keep the result UNKNOWN
+until an independent Vertica verifier proves the outcome.
+"""
+import argparse
+import json
+import os
+import secrets
+import sys
+from uuid import UUID, uuid4
+
+from app import execution_runs
+from app.contracts import DomainError
+from app.db import connect
+from app.events import emit
+from app.identity import token_digest
+
+
+def begin_write(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str):
+    if os.environ.get('ETL_AI_P4_WRITE_INTENT') != 'enabled':
+        raise DomainError(409, 'CAPABILITY_NOT_READY', 'P4 寫入意圖尚未開放。')
+    if epoch < 1 or not isinstance(lease_token, str) or not 32 <= len(lease_token) <= 256:
+        raise DomainError(409, 'WORKER_FENCED', '工作租約無效。')
+    with connect() as conn:
+        control = conn.execute('SELECT paused FROM queue_control WHERE singleton FOR UPDATE').fetchone()
+        if not control or control['paused']:
+            raise DomainError(409, 'EXECUTION_PAUSED', '平台目前暫停執行。')
+        task = conn.execute('''SELECT *,heartbeat_at>now()-interval '20 seconds' fresh
+            FROM queue_tasks WHERE id=%s FOR UPDATE''', (task_id,)).fetchone()
+        if (not task or task['status'] != 'RUNNING' or task['kind'] != 'HOP'
+                or task['purpose'] != 'P4_EXECUTION' or task['worker_id'] != worker_id
+                or task['epoch'] != epoch or not task['fresh'] or not task['lease_digest']
+                or not secrets.compare_digest(task['lease_digest'], token_digest(lease_token))):
+            raise DomainError(409, 'WORKER_FENCED', '工作已失聯或租約不符。')
+        run, _ = execution_runs.eligible(conn, task['project_id'], task['run_id'])
+        if (run['job_id'] != task['job_id'] or run['revision_id'] != task['revision_id']
+                or run['environment_id'] != task['environment_id']
+                or run['connection_id'] != task['connection_id']
+                or run['requested_by'] != task['created_by']):
+            raise DomainError(409, 'RUN_SCOPE_MISMATCH', '執行確認與工作範圍不一致。')
+        consumed = conn.execute('''UPDATE execution_grants
+            SET state='CONSUMED',consumed_at=now(),task_id=%s,epoch=%s
+            WHERE run_id=%s AND state='ISSUED' AND expires_at>now()
+            RETURNING consumed_at''', (task_id,epoch,run['id'])).fetchone()
+        if not consumed:
+            raise DomainError(409, 'RUN_GRANT_UNAVAILABLE', '一次授權已使用或過期。')
+        intent_id = uuid4()
+        conn.execute('''INSERT INTO execution_write_intents
+            (id,project_id,run_id,task_id,epoch,worker_id,run_fingerprint)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)''',
+            (intent_id,task['project_id'],run['id'],task_id,epoch,worker_id,
+             run['fingerprint']))
+        emit(conn,task['created_by'],task['project_id'],'p4_write_intent_created',
+             intent_id,{'run_id':str(run['id']),'task_id':str(task_id),
+                        'epoch':epoch,'grant_consumed':True},
+             recipients=[task['created_by']])
+        return {'intent_id':str(intent_id),'run_id':str(run['id']),
+                'task_id':str(task_id),'epoch':epoch,'grant_consumed':True,
+                'write_authorized':False,'external_result':'UNKNOWN'}
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Consume a P4 grant; no external write')
+    parser.add_argument('--task-id', required=True, type=UUID)
+    parser.add_argument('--worker-id', required=True, type=UUID)
+    parser.add_argument('--epoch', required=True, type=int)
+    args = parser.parse_args()
+    try:
+        lease = sys.stdin.readline(257).rstrip('\n')
+        print(json.dumps(begin_write(args.task_id,args.worker_id,args.epoch,lease)))
+    except (DomainError,ValueError) as error:
+        code = error.code if isinstance(error,DomainError) else 'INVALID_ARGUMENT'
+        print('P4 write intent refused: ' + code,file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+if __name__ == '__main__':
+    main()
