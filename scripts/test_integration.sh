@@ -8,7 +8,7 @@ gate_test="$run_id-gate-test"
 cleanup() {
     docker rm -f "$run_id-test" "$run_id-db" >/dev/null 2>&1 || true
     docker network rm "$run_id" >/dev/null 2>&1 || true
-    docker volume rm "$run_id-blobs" "$run_id-restored-blobs" >/dev/null 2>&1 || true
+    docker volume rm "$run_id-blobs" "$run_id-restored-blobs" "$run_id-dbdata" >/dev/null 2>&1 || true
     docker image rm "$archive_check" >/dev/null 2>&1 || true
     docker image rm "$gate_test" >/dev/null 2>&1 || true
     rm -f "/tmp/$run_id.dump" "/tmp/$run_id.artifacts.tar"
@@ -31,12 +31,13 @@ COPY trial_ops.py trial_recovery.py /checks/
 EOF
 docker volume create "$run_id-blobs" >/dev/null
 docker volume create "$run_id-restored-blobs" >/dev/null
+docker volume create "$run_id-dbdata" >/dev/null
 docker run --rm --network none -v "$run_id-blobs:/original" -v "$run_id-restored-blobs:/restored" \
     "$run_id-test" sh -c 'chown 10001:10001 /original /restored && chmod 0700 /original /restored'
 # Synthetic, ephemeral test DB only; no published ports or persisted credentials.
 docker network create --internal "$run_id" >/dev/null
 docker run -d --name "$run_id-db" --network "$run_id" --network-alias db \
-    --memory 768m --tmpfs /var/lib/postgresql/data:rw,size=512m \
+    --memory 768m -v "$run_id-dbdata:/var/lib/postgresql/data" \
     -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=etl_ai_test "$pg" >/dev/null
 i=0
 until docker exec "$run_id-db" pg_isready -U postgres -d etl_ai_test >/dev/null; do
@@ -45,7 +46,7 @@ done
 docker run --rm --name "$run_id-test" --network "$run_id" --memory 768m --user 10001:10001 \
     -v "$run_id-blobs:/tmp/artifacts" \
     -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
-    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$gate_test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_ai_queue.py tests/test_ai_proposal_api.py tests/test_reviews.py tests/test_requirements_questions.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py tests/test_parser_dispatch.py tests/test_source_intakes.py tests/test_active_sources.py tests/test_design_versions.py tests/test_testsets.py tests/test_evaluation_receipts.py tests/test_design_reviews.py tests/test_p3_candidates.py tests/test_p4_connections.py tests/test_p4_activation.py tests/test_execution_reviews.py
+    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$gate_test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_ai_queue.py tests/test_ai_proposal_api.py tests/test_reviews.py tests/test_requirements_questions.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py tests/test_parser_dispatch.py tests/test_source_intakes.py tests/test_active_sources.py tests/test_design_versions.py tests/test_testsets.py tests/test_evaluation_receipts.py tests/test_design_reviews.py tests/test_p3_candidates.py tests/test_p4_connections.py tests/test_p4_activation.py tests/test_execution_reviews.py tests/test_execution_runs.py
 # Retain real receipts and two selection versions in a dedicated recovery schema.
 recovery_before=$(docker run --rm --network "$run_id" --memory 768m --user 10001:10001 \
     -v "$run_id-blobs:/tmp/artifacts" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \

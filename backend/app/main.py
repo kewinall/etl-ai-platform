@@ -20,6 +20,7 @@ from app.db import connect
 from app.design_api import router as design_router
 from app.design_intent_api import router as design_intent_router
 from app.evaluation_api import router as evaluation_router
+from app.execution_run_api import router as execution_run_router
 from app.models import ArtifactView, ErrorEnvelope, JobView, ProjectView, RevisionView
 from app.p3_candidate_api import router as p3_candidate_router
 from app.p4_connection_api import router as p4_connection_router
@@ -44,6 +45,7 @@ app.include_router(ai_proposal_router)
 app.include_router(design_router)
 app.include_router(design_intent_router)
 app.include_router(evaluation_router)
+app.include_router(execution_run_router)
 app.include_router(testset_router)
 app.include_router(revision_router)
 app.include_router(queue_router)
