@@ -75,6 +75,16 @@ class Bridge:
                 'external_result': 'UNKNOWN',
                 'final_write': False, 'automatic_replay': False}
 
+    def finalize(self, task, evidence):
+        self.calls.append('finalize')
+        fingerprint = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(',', ':'),
+            ensure_ascii=False).encode()).hexdigest()
+        return {'status': 'FINAL_VERIFIED', 'run_id': task['run_id'],
+                'task_id': task['id'], 'epoch': task['epoch'],
+                'evidence_digest': fingerprint, 'external_result': 'UNKNOWN',
+                'automatic_replay': False}
+
 
 class Gate:
     def __init__(self, task):
@@ -287,14 +297,15 @@ def test_host_invokes_explicit_publisher_once_after_last_gate(monkeypatch):
                 'epoch': scope['epoch'],
                 'contract_digest': reservation['contract_digest'],
                 'independent_final_verification': 'PASS',
-                'external_result': 'UNKNOWN'}
+                'external_result': 'UNKNOWN',
+                'evidence': {'synthetic': 'safe'}}
 
     result = host.run_one(bridge, gate, lambda *_: None, stage,
                           publish=publish)
     assert result['independent_final_verification'] == 'PASS'
     assert result['external_result'] == 'UNKNOWN'
     assert len(seen) == 1 and seen[0][2] == 5
-    assert bridge.calls[-1] == 'reserve'
+    assert bridge.calls[-2:] == ['reserve', 'finalize']
 
 
 def test_host_idle_and_claim_shape_never_stage():

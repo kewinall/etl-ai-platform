@@ -217,6 +217,7 @@ def run():
                 '-e', 'ETL_AI_P4_STAGING_PREPARE=enabled',
                 '-e', 'ETL_AI_P4_STAGE_RECEIPT=enabled',
                 '-e', 'ETL_AI_P4_PUBLICATION_ATTEMPT=enabled',
+                '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled',
                 test_image, 'python', 'tests/p4_run_recovery_fixture.py',
                 'serve-controller'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -433,6 +434,8 @@ def run():
                         recovery.get('verification_digest') != result['evidence_digest'] or
                         recovery.get('publication_attempt_digest') !=
                         result['publication_contract_digest'] or
+                        recovery.get('final_evidence_digest') !=
+                        result['final_evidence_digest'] or
                         not re.fullmatch(r'[0-9a-f]{64}',
                                          recovery.get('publication_contract_digest', ''))):
                     raise RuntimeError('API Run persistent intent/attempt readback failed')
@@ -447,6 +450,7 @@ def run():
                         'publication_attempt': result['publication_attempt'],
                         'heartbeat_10s': result['heartbeat_count'],
                         'independent_final_verification': 'PASS',
+                        'final_evidence_digest': result['final_evidence_digest'],
                         't05_rollback_before_ledger': 'PASS',
                         't06_duplicate_no_rewrite': 'PASS',
                         't07_concurrent_scope_guard': 'PASS',

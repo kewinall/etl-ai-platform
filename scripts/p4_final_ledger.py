@@ -154,10 +154,30 @@ def publish_once(network, worker, scope, reservation, password_for, pulse):
     if written != {'status': 'COMMIT_ACKNOWLEDGED'} and not (
             isinstance(written, dict) and written.get('status') == 'PROGRAM_FAILED'):
         raise RuntimeError('P4 final writer reply inconsistent')
+    writer_ack = ('COMMIT_ACKNOWLEDGED' if
+                  written == {'status': 'COMMIT_ACKNOWLEDGED'} else 'UNKNOWN')
+    evidence = {
+        'profile': contract['profile'], 'project_id': contract['project_id'],
+        'run_id': contract['run_id'], 'task_id': contract['task_id'],
+        'epoch': contract['epoch'], 'intent_id': contract['intent_id'],
+        'contract_digest': reservation['contract_digest'],
+        'staging_evidence_digest': contract['staging_evidence_digest'],
+        'batch_key': contract['batch_key'], 'scope_key': contract['scope_key'],
+        'target_schema': contract['target_schema'],
+        'target_table': contract['target_table'],
+        'expected_rows': contract['expected_rows'],
+        'final_rows': observed['final_rows'],
+        'ledger_rows': observed['ledger_rows'],
+        'verdict': 'PASS', 'read_only': observed['read_only'],
+        'verifier_role': 'etl_ai_p0_verifier',
+        'verifier_image_sha256': IMAGE.removeprefix('sha256:'),
+        'verifier_program_sha256': VERIFIER_DIGEST,
+        'writer_ack': writer_ack, 'external_result': 'UNKNOWN',
+        'automatic_replay': False,
+    }
     return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
             'epoch': scope['epoch'],
             'contract_digest': reservation['contract_digest'],
-            'writer_ack': ('COMMIT_ACKNOWLEDGED' if
-                           written == {'status': 'COMMIT_ACKNOWLEDGED'} else 'UNKNOWN'),
+            'writer_ack': writer_ack, 'evidence': evidence,
             'independent_final_verification': 'PASS',
             'external_result': 'UNKNOWN', 'automatic_replay': False}

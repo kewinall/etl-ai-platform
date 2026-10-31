@@ -59,7 +59,7 @@ class DockerBridge:
                             '--epoch', str(claim['epoch'])])
             lease = (claim['lease_token'] + '\n').encode()
         if evidence is not None:
-            if action != 'verify' or claim is None or not isinstance(evidence, dict):
+            if action not in {'verify', 'finalize'} or claim is None or not isinstance(evidence, dict):
                 raise RuntimeError('P4 verifier command invalid')
             encoded = json.dumps(evidence, sort_keys=True, separators=(',', ':'),
                                  ensure_ascii=False, allow_nan=False).encode()
@@ -99,6 +99,9 @@ class DockerBridge:
 
     def reserve(self, claim):
         return self._call('reserve', claim)
+
+    def finalize(self, claim, evidence):
+        return self._call('finalize', claim, evidence)
 
 
 class HostGate:
@@ -284,8 +287,21 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *,
                     publication.get('epoch') != scope['epoch'] or
                     publication.get('contract_digest') != reservation['contract_digest'] or
                     publication.get('independent_final_verification') != 'PASS' or
-                    publication.get('external_result') != 'UNKNOWN'):
+                    publication.get('external_result') != 'UNKNOWN' or
+                    not isinstance(publication.get('evidence'), dict)):
                 raise RuntimeError('P4 final verification reply mismatch')
+            final_receipt = bridge.finalize(claimed, publication['evidence'])
+            final_digest = hashlib.sha256(json.dumps(
+                publication['evidence'], sort_keys=True, separators=(',', ':'),
+                ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+            if (final_receipt.get('status') != 'FINAL_VERIFIED' or
+                    final_receipt.get('run_id') != scope['run_id'] or
+                    final_receipt.get('task_id') != scope['task_id'] or
+                    final_receipt.get('epoch') != scope['epoch'] or
+                    final_receipt.get('evidence_digest') != final_digest or
+                    final_receipt.get('external_result') != 'UNKNOWN' or
+                    final_receipt.get('automatic_replay') is not False):
+                raise RuntimeError('P4 final receipt mismatch')
     pulse.check()
     result = {'claimed': True, 'run_id': scope['run_id'],
             'staging_attempt': 'COMPLETED',
@@ -297,4 +313,5 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *,
             'automatic_replay': False, 'heartbeat_count': pulse.count}
     if publication is not None:
         result['independent_final_verification'] = 'PASS'
+        result['final_evidence_digest'] = final_receipt['evidence_digest']
     return result

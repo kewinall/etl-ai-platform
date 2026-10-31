@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import psycopg
 from app import (
+    p4_final_verification,
     p4_publication_attempt,
     p4_staging_attempt,
     p4_staging_verification,
@@ -126,6 +127,30 @@ if mode in {'seed', 'serve', 'serve-controller'}:
                 claimed['id'], claimed['worker_id'], claimed['epoch'],
                 claimed['lease_token'])
             assert reserved['status'] == 'PUBLICATION_ATTEMPT_RESERVED'
+            # Backup-only synthetic receipt: actual external final verification
+            # is exercised by scripts/test_p4_api_run_vertica.py.
+            contract = reserved['contract']
+            os.environ['ETL_AI_P4_FINAL_RECEIPT'] = 'enabled'
+            final = p4_final_verification.record(
+                claimed['id'], claimed['worker_id'], claimed['epoch'],
+                claimed['lease_token'], {
+                    'profile': contract['profile'], 'project_id': contract['project_id'],
+                    'run_id': contract['run_id'], 'task_id': contract['task_id'],
+                    'epoch': contract['epoch'], 'intent_id': contract['intent_id'],
+                    'contract_digest': reserved['contract_digest'],
+                    'staging_evidence_digest': contract['staging_evidence_digest'],
+                    'batch_key': contract['batch_key'], 'scope_key': contract['scope_key'],
+                    'target_schema': contract['target_schema'],
+                    'target_table': contract['target_table'],
+                    'expected_rows': contract['expected_rows'],
+                    'final_rows': 1, 'ledger_rows': 1, 'verdict': 'PASS',
+                    'read_only': True, 'verifier_role': 'etl_ai_p0_verifier',
+                    'verifier_image_sha256': p4_final_verification.IMAGE_SHA256,
+                    'verifier_program_sha256': p4_final_verification.PROGRAM_SHA256,
+                    'writer_ack': 'UNKNOWN', 'external_result': 'UNKNOWN',
+                    'automatic_replay': False,
+                })
+            assert final['status'] == 'FINAL_VERIFIED'
             operator.close()
             owner.close()
             platform.close()
@@ -166,6 +191,13 @@ with connect() as conn:
     assert publication_attempt['contract'] == publication
     assert publication_attempt['contract_digest'] == digest(publication)
     assert publication_attempt['external_result'] == 'UNKNOWN'
+    final_verification = conn.execute('''SELECT * FROM execution_final_verifications
+        WHERE intent_id=%s''', (row['intent_id'],)).fetchone()
+    assert final_verification
+    assert final_verification['contract_digest'] == publication_attempt['contract_digest']
+    assert final_verification['evidence_digest'] == digest(final_verification['evidence'])
+    assert final_verification['verdict'] == 'PASS'
+    assert final_verification['external_result'] == 'UNKNOWN'
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
@@ -180,5 +212,6 @@ with connect() as conn:
         'verification_digest': verification['evidence_digest'],
         'publication_contract_digest': digest(publication),
         'publication_attempt_digest': (publication_attempt['contract_digest']
-                                       if publication_attempt else None)},
+                                       if publication_attempt else None),
+        'final_evidence_digest': final_verification['evidence_digest']},
         sort_keys=True))

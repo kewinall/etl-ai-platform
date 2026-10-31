@@ -14,6 +14,7 @@ from io import BytesIO
 from uuid import UUID, uuid4
 
 from app import (
+    p4_final_verification,
     p4_publication_attempt,
     p4_staging_attempt,
     p4_staging_verification,
@@ -79,7 +80,7 @@ def bundle_members(prepared):
 def main():
     parser = argparse.ArgumentParser(description='Internal P4 one-shot worker bridge')
     parser.add_argument('action', choices=('claim', 'heartbeat', 'begin', 'prepare',
-                                           'verify', 'reserve'))
+                                           'verify', 'reserve', 'finalize'))
     parser.add_argument('--task-id', type=UUID)
     parser.add_argument('--worker-id', type=UUID)
     parser.add_argument('--epoch', type=int)
@@ -103,13 +104,17 @@ def main():
     elif args.action == 'begin':
         print(json.dumps(p4_write_intent.begin_write(
             args.task_id, args.worker_id, args.epoch, lease)))
-    elif args.action == 'verify':
+    elif args.action in ('verify', 'finalize'):
         raw = sys.stdin.readline(4097)
         if not raw.endswith('\n') or len(raw) > 4096 or sys.stdin.read(1):
             raise DomainError(422, 'P4_VERIFIER_EVIDENCE_INVALID',
                               '獨立核對證據格式不正確。')
-        print(json.dumps(p4_staging_verification.record(
-            args.task_id, args.worker_id, args.epoch, lease, json.loads(raw))))
+        evidence = json.loads(raw)
+        outcome = (p4_staging_verification.record(
+            args.task_id, args.worker_id, args.epoch, lease, evidence)
+            if args.action == 'verify' else p4_final_verification.record(
+                args.task_id, args.worker_id, args.epoch, lease, evidence))
+        print(json.dumps(outcome))
     elif args.action == 'reserve':
         if sys.stdin.read(1):
             raise DomainError(422, 'WORKER_COMMAND_INVALID',
