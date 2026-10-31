@@ -29,7 +29,9 @@ class P4FinalWriter {
                 && "isolated".equals(System.getenv("ETL_AI_P4_TEST_ONLY"));
         boolean hold = args.length == 4 && "HOLD_GUARD_1500".equals(args[3])
                 && "isolated".equals(System.getenv("ETL_AI_P4_TEST_ONLY"));
-        require(args.length == 3 || fault || hold);
+        boolean lostAck = args.length == 4 && "DROP_COMMIT_ACK".equals(args[3])
+                && "isolated".equals(System.getenv("ETL_AI_P4_TEST_ONLY"));
+        require(args.length == 3 || fault || hold || lostAck);
         String password = new BufferedReader(new InputStreamReader(System.in)).readLine();
         require(password != null && !password.isEmpty() && password.length() <= 128);
         Class.forName("com.vertica.jdbc.Driver");
@@ -40,7 +42,8 @@ class P4FinalWriter {
         properties.setProperty("ConnectionLoadBalance", "0");
         properties.setProperty("Label", "WS0059_P4_FINAL_WRITER");
         try (Connection connection = DriverManager.getConnection(
-                "jdbc:vertica://vertica-lab:5433/AIServer", properties)) {
+                lostAck ? "jdbc:vertica://ack-proxy:15433/AIServer"
+                        : "jdbc:vertica://vertica-lab:5433/AIServer", properties)) {
             connection.setAutoCommit(false);
             boolean commitStarted = false;
             String phase = "guard";

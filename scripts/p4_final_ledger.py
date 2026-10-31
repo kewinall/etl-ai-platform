@@ -9,7 +9,7 @@ from uuid import UUID
 from p4_verifier_probe import IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
-WRITER_DIGEST = 'a9f3077af75277e7581aa5cf475334f1386db36198445f646c2f76ae4ae6fccb'
+WRITER_DIGEST = 'd1029a608cc2b64dce162dc7d9f37029c95c32fb9ab51c05398038e5373249c0'
 VERIFIER_DIGEST = '6a51f495dc314849b272feb9476d6c0334819cb4ea00c2a253d0c7c08f60b97b'
 
 
@@ -83,7 +83,7 @@ def _java(network, name, source, args, role, password, *, test_mode=False):
             b'\n' in password or b'\r' in password):
         raise RuntimeError('P4 trial credential invalid')
     if test_mode and (role != 'runner' or args[-1] not in {
-            'ROLLBACK_BEFORE_LEDGER', 'HOLD_GUARD_1500'}):
+            'ROLLBACK_BEFORE_LEDGER', 'HOLD_GUARD_1500', 'DROP_COMMIT_ACK'}):
         raise RuntimeError('P4 isolated fault request invalid')
     command = ['docker', 'run', '--rm', '-i', '--pull=never', '--name', name,
                '--network', network, '--read-only', '--user', '10001:10001',

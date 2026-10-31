@@ -27,6 +27,7 @@ from test_p4_staging_vertica import admin, command, credential, p0_final_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_VERIFIER_SHA256 = '69830e5a05a44ca8e9946d6ff7fa138d1103c684d6ab0b94aecbc124e86312ca'
+START_RESERVE_KIB = 13 * 1024 * 1024 // 2  # 6.5 GiB; 3 GiB floor is enforced live.
 
 
 def line(process, timeout):
@@ -119,6 +120,10 @@ class FixtureBridge(host_controller.DockerBridge):
                 '-e', 'ETL_AI_IDENTITY_KEY_FILE=' + self.ready['identity_key_file'],
                 self.container]
 
+    def claim(self):
+        self.claimed = super().claim()
+        return self.claimed
+
 
 class FixtureGate:
     """Apply the same lease/approval SQL to the isolated PostgreSQL schema."""
@@ -153,7 +158,7 @@ def run():
     if (state['State']['Running'] or state['HostConfig']['Memory'] != 8 * 1024**3
             or state['HostConfig']['MemorySwap'] != 16 * 1024**3):
         raise RuntimeError('Vertica lab must be stopped at original limits')
-    if memory_kib() < 7 * 1024 * 1024 or shutil.disk_usage('/home').free < 20 * 1024**3:
+    if memory_kib() < START_RESERVE_KIB or shutil.disk_usage('/home').free < 20 * 1024**3:
         raise RuntimeError('host resource preflight failed')
     command(['docker', 'image', 'inspect', IMAGE])
     prefix = 'etl-ai-p4-api-' + secrets.token_hex(5)
@@ -223,7 +228,7 @@ def run():
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, bufsize=1)
             ready = line(fixture_process, 180)['ready']
-            if memory_kib() < 7 * 1024 * 1024:
+            if memory_kib() < START_RESERVE_KIB:
                 raise RuntimeError('host reserve below Vertica startup gate')
             command(['docker', 'update', '--memory', '6g', '--memory-swap', '6g', LAB])
             command(['docker', 'network', 'create', '--internal', vnet])
@@ -425,7 +430,82 @@ def run():
                         admin("SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger "
                               "WHERE scope_key='" + race_scope + "';") != '1'):
                     raise RuntimeError('P4 T07 concurrent scope oracle failed')
-                fixture_process.stdin.write('done\n')
+                ack_proxy = worker + '-ack-proxy'
+                ack_run, ack_scope = str(uuid4()), 'd' * 64
+                command(['docker', 'run', '-d', '--pull=never', '--name', ack_proxy,
+                         '--network', vnet, '--network-alias', 'ack-proxy',
+                         '--read-only', '--user', '10001:10001',
+                         '--memory', '128m', '--memory-swap', '128m',
+                         '--cpus', '0.5', '--pids-limit', '32',
+                         '--cap-drop', 'ALL',
+                         '--security-opt', 'no-new-privileges:true',
+                         '-v', f'{ROOT / "scripts/p4_commit_ack_proxy.py"}:/proxy.py:ro,z',
+                         '--entrypoint', 'python3', IMAGE, '/proxy.py'])
+                for _ in range(30):
+                    proxy_logs = command(['docker', 'logs', ack_proxy]).stdout.decode()
+                    if '"event": "ready"' in proxy_logs:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError('P4 T08 ACK proxy did not become ready')
+                password = credential('runner')
+                try:
+                    lost_ack = p4_final_ledger._java(
+                        vnet, worker, writer_source,
+                        [ack_run, ack_scope, contract['staging_table'],
+                         'DROP_COMMIT_ACK'], 'runner', password, test_mode=True)
+                finally:
+                    password = b''
+                command(['docker', 'wait', ack_proxy], timeout=80)
+                proxy_events = [json.loads(item) for item in
+                                command(['docker', 'logs', ack_proxy]).stdout.decode().splitlines()]
+                password = credential('verifier')
+                try:
+                    ack_observed = p4_final_ledger._java(
+                        vnet, worker, verifier_source,
+                        [ack_run, ack_scope], 'verifier', password)
+                finally:
+                    password = b''
+                password = credential('runner')
+                ack_duplicate = None
+                if ack_observed == {'status': 'VERIFIED_COMMITTED',
+                                    'final_rows': 1, 'ledger_rows': 1,
+                                    'read_only': True}:
+                    try:
+                        ack_duplicate = p4_final_ledger._java(
+                            vnet, worker, writer_source,
+                            [ack_run, ack_scope, contract['staging_table']],
+                            'runner', password)
+                    finally:
+                        password = b''
+                else:
+                    password = b''
+                final_count = admin('SELECT COUNT(*) FROM synthetic.copied;')
+                ledger_count = admin('SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger;')
+                if (lost_ack.get('status') != 'PROGRAM_FAILED' or
+                        ack_observed != {'status': 'VERIFIED_COMMITTED',
+                                         'final_rows': 1, 'ledger_rows': 1,
+                                         'read_only': True} or
+                        ack_duplicate != {'status': 'ALREADY_PUBLISHED'} or
+                        not any(item.get('event') == 'client_commit_forwarded'
+                                for item in proxy_events) or
+                        not any(item.get('event') == 'server_response_suppressed'
+                                for item in proxy_events) or
+                        final_count != '3' or ledger_count != '3' or
+                        p0_final_counts() != baseline):
+                    print('P4_T08_DIAGNOSTIC|' + json.dumps({
+                        'writer': lost_ack, 'verifier': ack_observed,
+                        'duplicate': ack_duplicate, 'events': proxy_events,
+                        'final_count': final_count,
+                        'ledger_count': ledger_count}), file=sys.stderr)
+                    raise RuntimeError('P4 T08 lost COMMIT ACK oracle failed')
+                fixture_process.stdin.write(json.dumps({
+                    'command': 'done',
+                    'task_id': bridge.claimed['id'],
+                    'worker_id': bridge.claimed['worker_id'],
+                    'epoch': bridge.claimed['epoch'],
+                    'lease_token': bridge.claimed['lease_token'],
+                }) + '\n')
                 fixture_process.stdin.flush()
                 recovery = line(fixture_process, 20)
                 if (recovery.get('grant_state') != 'CONSUMED' or
@@ -436,6 +516,8 @@ def run():
                         result['publication_contract_digest'] or
                         recovery.get('final_evidence_digest') !=
                         result['final_evidence_digest'] or
+                        recovery.get('t09_stale_worker_fenced') != 'PASS' or
+                        recovery.get('t09_new_hop_blocked') != 'PASS' or
                         not re.fullmatch(r'[0-9a-f]{64}',
                                          recovery.get('publication_contract_digest', ''))):
                     raise RuntimeError('API Run persistent intent/attempt readback failed')
@@ -454,13 +536,17 @@ def run():
                         't05_rollback_before_ledger': 'PASS',
                         't06_duplicate_no_rewrite': 'PASS',
                         't07_concurrent_scope_guard': 'PASS',
+                        't08_lost_commit_ack_no_rewrite': 'PASS',
+                        't09_stale_worker_fenced': 'PASS',
+                        't09_new_hop_blocked': 'PASS',
                         'final_write': True, 'external_result': 'UNKNOWN',
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}
             finally:
                 stop_watch.set()
                 watcher.join(timeout=3)
-                for name in (worker, worker + '-race-0', worker + '-race-1'):
+                for name in (worker, worker + '-race-0', worker + '-race-1',
+                             worker + '-ack-proxy'):
                     subprocess.run(['docker', 'stop', '--time', '1', name],
                                    capture_output=True, check=False)
                 if lab_started and inspect()['State']['Running'] and created_table:
@@ -484,6 +570,8 @@ def run():
                 except subprocess.TimeoutExpired:
                     fixture_process.kill()
             subprocess.run(['docker', 'stop', '--time', '1', worker],
+                           capture_output=True, check=False)
+            subprocess.run(['docker', 'rm', '-f', worker + '-ack-proxy'],
                            capture_output=True, check=False)
             subprocess.run(['docker', 'rm', '-f', fixture, db],
                            capture_output=True, check=False)

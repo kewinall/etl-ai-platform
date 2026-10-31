@@ -5,7 +5,7 @@ import secrets
 import sys
 import tempfile
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from app import (
@@ -16,7 +16,7 @@ from app import (
     p4_write_intent,
     queue,
 )
-from app.contracts import digest
+from app.contracts import DomainError, digest
 from app.db import connect
 from app.identity import bootstrap_token
 from app.migrate import migrate
@@ -28,6 +28,7 @@ from test_reviews import SPEC
 
 mode = sys.argv[1]
 assert mode in {'seed', 'verify', 'serve-controller'}
+t09 = None
 original = os.environ['ETL_AI_DATABASE_URL']
 if mode in {'seed', 'serve', 'serve-controller'}:
     with psycopg.connect(original) as conn:
@@ -85,8 +86,51 @@ if mode in {'seed', 'serve', 'serve-controller'}:
                 'database_url': os.environ['ETL_AI_DATABASE_URL'],
                 'artifact_root': os.environ['ETL_AI_ARTIFACT_ROOT'],
                 'identity_key_file': str(key)}}), flush=True)
-            if sys.stdin.readline().strip() != 'done':
+            completion = json.loads(sys.stdin.readline())
+            if (completion.get('command') != 'done' or
+                    completion.get('task_id') != response.json()['id']):
                 raise RuntimeError('controller fixture not completed')
+            pending = operator.post(base + '/queue', json={
+                'job_id': job, 'revision_id': run['revision_id'],
+                'environment_id': run['environment_id'],
+                'kind': 'HOP', 'purpose': 'CONTROLLED_TEST'})
+            assert pending.status_code == 201, pending.text
+            with connect() as conn:
+                conn.execute('''UPDATE queue_tasks
+                    SET heartbeat_at=now()-interval '61 seconds'
+                    WHERE id=%s AND status='RUNNING' ''',
+                    (completion['task_id'],))
+            assert queue.claim('HOP', uuid4(), 'CONTROLLED_TEST') is None
+            assert queue.claim('HOP', uuid4(), 'P4_EXECUTION') is None
+            with connect() as conn:
+                old = conn.execute('SELECT status,epoch FROM queue_tasks WHERE id=%s',
+                                   (completion['task_id'],)).fetchone()
+                new = conn.execute('SELECT status FROM queue_tasks WHERE id=%s',
+                                   (pending.json()['id'],)).fetchone()
+                final_evidence = conn.execute('''SELECT evidence
+                    FROM execution_final_verifications WHERE task_id=%s''',
+                    (completion['task_id'],)).fetchone()['evidence']
+            assert old['status'] == 'UNKNOWN' and old['epoch'] == completion['epoch']
+            assert new['status'] == 'QUEUED'
+            try:
+                queue.worker_update(UUID(completion['task_id']),
+                                    UUID(completion['worker_id']),
+                                    completion['epoch'],
+                                    completion['lease_token'])
+            except DomainError as error:
+                assert error.code == 'WORKER_FENCED'
+            else:
+                raise RuntimeError('P4 T09 stale heartbeat accepted')
+            try:
+                p4_final_verification.record(
+                    UUID(completion['task_id']), UUID(completion['worker_id']),
+                    completion['epoch'], completion['lease_token'], final_evidence)
+            except DomainError as error:
+                assert error.code == 'WORKER_FENCED'
+            else:
+                raise RuntimeError('P4 T09 stale final receipt accepted')
+            t09 = {'t09_stale_worker_fenced': 'PASS',
+                   't09_new_hop_blocked': 'PASS'}
             operator.close()
             owner.close()
             platform.close()
@@ -168,7 +212,8 @@ with connect() as conn:
         JOIN execution_staging_attempts s ON s.intent_id=w.id AND s.run_id=r.id''').fetchall()
     assert len(rows) == 1
     row = rows[0]
-    assert row['state'] == 'CONSUMED' and row['status'] == 'RUNNING'
+    assert row['state'] == 'CONSUMED' and row['status'] == (
+        'UNKNOWN' if mode == 'serve-controller' else 'RUNNING')
     assert row['consumed_at'] and row['epoch'] == 1
     assert row['run_fingerprint'] == row['fingerprint']
     assert row['snapshot']['scope']['table'] == 'copied'
@@ -213,5 +258,6 @@ with connect() as conn:
         'publication_contract_digest': digest(publication),
         'publication_attempt_digest': (publication_attempt['contract_digest']
                                        if publication_attempt else None),
-        'final_evidence_digest': final_verification['evidence_digest']},
+        'final_evidence_digest': final_verification['evidence_digest'],
+        **(t09 or {})},
         sort_keys=True))
