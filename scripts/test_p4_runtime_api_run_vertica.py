@@ -27,7 +27,7 @@ import p4_runtime_schema as schema
 import p4_runtime_secrets as private
 import p4_runtime_stage_table as stage_table
 import p4_runtime_staging as staging
-from p4_verifier_probe import FLOOR_KIB, LAB, inspect, memory_kib
+from p4_verifier_probe import FLOOR_KIB, IMAGE, LAB, inspect, memory_kib
 from p4_vertica_backup import stopped_lab
 from p4_vertica_restore_check import source_backup
 from test_p4_api_run_vertica import FixtureBridge, FixtureGate, line, wait_log
@@ -77,7 +77,7 @@ class RunBridge(FixtureBridge):
 
 
 def run(manifest_path, case='committed'):
-    if case not in {'committed', 'absent'}:
+    if case not in {'committed', 'absent', 'lost_ack'}:
         raise RuntimeError('P4 integrated Run case invalid')
     if ROOT != Path('/home/homeadmin/projects/etl-ai-platform'):
         raise RuntimeError('P4 integrated Run requires deployment checkout')
@@ -104,6 +104,8 @@ def run(manifest_path, case='committed'):
     ready = None
     stage_name = None
     result = None
+    publication = None
+    ack_proxy = prefix + '-ack-proxy'
     clean = False
     stop_watch = threading.Event()
     violation = threading.Event()
@@ -214,20 +216,60 @@ def run(manifest_path, case='committed'):
                     return staging.stage(vnet, scope, envelope, members, check)
 
                 def publish(scope, reservation, check):
-                    return runtime_final.publish_once(vnet, scope, reservation,
-                                                      check)
+                    nonlocal publication
+                    if case != 'lost_ack':
+                        publication = runtime_final.publish_once(
+                            vnet, scope, reservation, check)
+                        return publication
+                    roles.command([
+                        'docker', 'run', '-d', '--pull=never', '--name', ack_proxy,
+                        '--network', vnet, '--network-alias', 'ack-proxy',
+                        '--read-only', '--user', '10001:10001',
+                        '--memory', '128m', '--memory-swap', '128m',
+                        '--cpus', '0.5', '--pids-limit', '32', '--cap-drop', 'ALL',
+                        '--security-opt', 'no-new-privileges:true',
+                        '-v', f'{ROOT / "scripts/p4_commit_ack_proxy.py"}:/proxy.py:ro,z',
+                        '--entrypoint', 'python3', IMAGE, '/proxy.py'])
+                    wait_log(ack_proxy, '"event": "ready"', 30)
+                    original_java = final._java
+
+                    def lost_ack_java(network, name, source, args, role, password,
+                                      *, test_mode=False):
+                        if (role == 'runner' and
+                                source.name == 'P4RuntimeFinalWriter.java'):
+                            return original_java(network, name, source,
+                                                 [*args, 'DROP_COMMIT_ACK'], role,
+                                                 password, test_mode=True)
+                        return original_java(network, name, source, args, role,
+                                             password, test_mode=test_mode)
+
+                    with patch.object(final, '_java', lost_ack_java):
+                        publication = runtime_final.publish_once(
+                            vnet, scope, reservation, check)
+                    roles.command(['docker', 'wait', ack_proxy], timeout=80)
+                    events = [json.loads(item) for item in
+                              roles.command(['docker', 'logs', ack_proxy])
+                              .stdout.decode().splitlines()]
+                    if (publication['writer_ack'] != 'UNKNOWN'
+                            or publication['independent_final_verification'] != 'PASS'
+                            or not any(item.get('event') == 'client_commit_forwarded'
+                                       for item in events)
+                            or not any(item.get('event') == 'server_response_suppressed'
+                                       for item in events)):
+                        raise RuntimeError('P4 runtime lost ACK oracle failed')
+                    return publication
 
                 with patch.object(schema, 'expected_stage_tables',
                                   lambda: fixture_stage_tables(db)):
                     result = controller.run_one(bridge, gate, provision, stage,
-                                                publish=publish if case == 'committed' else None)
+                                                publish=publish if case != 'absent' else None)
                     pulse()
-                    expected_rows = 1 if case == 'committed' else 0
+                    expected_rows = 0 if case == 'absent' else 1
                     if (not result['claimed'] or result['run_id'] != ready['run_id']
                             or result['publication_attempt'] != 'RESERVED'
                             or result['independent_verification'] != 'PASS'
                             or result.get('independent_final_verification') !=
-                            ('PASS' if case == 'committed' else None)
+                            ('PASS' if case != 'absent' else None)
                             or result['external_result'] != 'UNKNOWN'
                             or result['automatic_replay'] is not False
                             or result['heartbeat_count'] < 1
@@ -296,10 +338,27 @@ def run(manifest_path, case='committed'):
                             result.get('final_evidence_digest')
                             or recovery.get('t09_stale_worker_fenced') != 'PASS'
                             or recovery.get('t09_new_hop_blocked') != 'PASS'
-                            or recovery.get('t09_reobserved_' + case) != 'PASS'
+                            or recovery.get('t09_reobserved_' +
+                                            ('absent' if case == 'absent' else
+                                             'committed')) != 'PASS'
                             or recovery.get('t09_human_confirmed') != 'PASS'
                             or recovery.get('t09_slot_released_after_proof') != 'PASS'):
                         raise RuntimeError('P4 runtime Run persistence/confirmation failed')
+                    if case == 'lost_ack':
+                        password = private.read('runner')
+                        try:
+                            duplicate = final._java(
+                                vnet, final.writer_container_name(ready['task_id']),
+                                final._fixed_source('P4RuntimeFinalWriter.java',
+                                                    runtime_final.WRITER_DIGEST),
+                                [ready['run_id'], publication['evidence']['scope_key'],
+                                 stage_name], 'runner', password)
+                        finally:
+                            password = b''
+                        if (duplicate != {'status': 'ALREADY_PUBLISHED'}
+                                or _count(schema.TARGET + '.copied') != 1
+                                or _count(schema.RUNTIME + '.batch_ledger') != 1):
+                            raise RuntimeError('P4 lost ACK caused duplicate write')
                     if case == 'absent':
                         password = private.read('runner')
                         try:
@@ -318,13 +377,13 @@ def run(manifest_path, case='committed'):
                         or (_count(schema.TARGET + '.copied') != expected_rows)
                         or (_count(schema.RUNTIME + '.batch_ledger') != expected_rows)):
                     raise RuntimeError('P4 runtime final row oracle failed')
-                if (case == 'committed' and
+                if (case != 'absent' and
                         roles.admin('SELECT id||\'|\'||amount FROM ' +
                                     schema.TARGET + '.copied WHERE '
                                     "_etl_batch_key='" + run_id + "';") !=
                         '001|10.25'):
                     raise RuntimeError('P4 runtime exact row oracle failed')
-                if case == 'committed':
+                if case != 'absent':
                     roles.admin("DELETE FROM " + schema.TARGET + ".copied WHERE "
                                 "_etl_batch_key='" + run_id + "'; COMMIT;", private_sql=True)
                     roles.admin("DELETE FROM " + schema.RUNTIME + ".batch_ledger WHERE "
@@ -350,13 +409,16 @@ def run(manifest_path, case='committed'):
                 schema.verify_grants(())
                 clean = True
                 return {'status': ('P4_RUNTIME_API_ABSENT_PASS' if case == 'absent'
-                                   else 'P4_RUNTIME_API_RUN_PASS'),
+                                   else 'P4_RUNTIME_API_LOST_ACK_PASS'
+                                   if case == 'lost_ack' else 'P4_RUNTIME_API_RUN_PASS'),
                         'run_id': ready['run_id'], 'task_id': ready['task_id'],
                         'grant': 'CONSUMED', 'stage': 'HOP_VERIFIED',
                         'final': ('VERIFIED_ABSENT' if case == 'absent' else
                                   'VERIFIED_COMMITTED'),
                         'reconciliation': 'HUMAN_CONFIRMED',
                         'stale_worker': 'FENCED', 'slot_release': 'AFTER_PROOF',
+                        'commit_ack': ('LOST' if case == 'lost_ack' else
+                                       'NONE' if case == 'absent' else 'RECEIVED'),
                         'cleanup': 'VERIFIED', 'automatic_replay': False,
                         'p0_roles_used': False,
                         'minimum_available_gib': round(minimum / 1024**2, 2),
@@ -377,6 +439,8 @@ def run(manifest_path, case='committed'):
                 subprocess.run(['docker', 'stop', '--time', '1',
                                 final.writer_container_name(ready['task_id'])],
                                capture_output=True, check=False)
+            subprocess.run(['docker', 'rm', '-f', ack_proxy],
+                           capture_output=True, check=False)
             subprocess.run(['docker', 'rm', '-f', fixture, db],
                            capture_output=True, check=False)
             if lab_connected:
@@ -406,7 +470,7 @@ def run(manifest_path, case='committed'):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--manifest', type=Path, required=True)
-    parser.add_argument('--case', choices=('committed', 'absent'),
+    parser.add_argument('--case', choices=('committed', 'absent', 'lost_ack'),
                         default='committed')
     args = parser.parse_args()
     try:

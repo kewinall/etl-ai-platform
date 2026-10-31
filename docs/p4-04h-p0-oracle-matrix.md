@@ -1,0 +1,44 @@
+# P4-04h P0 T01–T10 平台重驗對照
+
+Source of truth: WS-0059 P0 runtime report at commit
+`1e5cbcbf39c9af18b38072b7df2d23f9ec4adeb2`. The P0 results establish
+the required oracle; they are not credited as new-platform results. A passing
+P3 Hop component probe is also insufficient to claim a full API Run.
+
+| Case | P0 oracle | Current new-platform evidence | Remaining platform gate |
+|---|---|---|---|
+| T01 | Versions and no collisions; runner/verifier least privilege and 42501 denials | P4-04d6 dedicated role isolation; P4-04e runtime schema/grants; P4-04f/g use dedicated roles | Repeat explicit forbidden DDL/DML/read matrix against dedicated runtime roles and preserve version/name inventory |
+| T02 | CSV/XLSX 1 north, 2 south; reject false COUNT_ROWS answer | P3 Hop source and aggregation probes | Feed both formats through approved API Runs and independent destination verifier; reject false oracle |
+| T03 | Exact decimal/NULL/empty/escape/Unicode readback and codepoint order | P3 typed source/cast/sort probes; P4-04f/g only fixed one-row decimal Run | Extend approved runtime profile and independent target oracle for full five-row cases |
+| T04 | Zero rows, all-NULL group, wrong final type rejected with no final/ledger | P3 negative source probes; P4 fixed one-row Run | Full API Run negative cases, including no final/ledger and nonzero Hop exit |
+| T05 | Rollback between final and ledger leaves both zero | P4-04c5 test using P0 test role; P4-04g interrupted runtime writer proves uncommitted rollback | Dedicated runtime rollback-before-ledger fault in integrated API Run or fixed physical contract |
+| T06 | Same batch/revision/job alias never duplicates; PK and scope UNIQUE 23505 | P4-04e9 dedicated runtime duplicate returns ALREADY_PUBLISHED; P4-04f/g immutable contract | Cross-revision/job alias mapping and actual unique-constraint rejects on new platform |
+| T07 | Two JDBC writers contend for guard; one final/ledger | P4-04c5 P0-role physical race; P4-04e9 dedicated fencer waits old writer | Dedicated runtime writer/ writer race with API-bound scope |
+| T08 | COMMIT ACK lost after commit; UNKNOWN, independent committed proof, zero replay | P4-04c7 P0-role API Run; P4-04h adds dedicated runtime API Run case | Run the P4-04h physical test and verify exact receipt/proxy/row counts |
+| T09 | Stale transaction blocks successor; stop old writer, uncommitted rows vanish | P4-04g dedicated runtime API Run UNKNOWN/absent, stale worker fenced and HOP blocked | Dedicated writer/ writer guard race plus session clearance on new platform |
+| T10 | Lab and legacy state restored, no unrelated service change | P4-04f/g pre/post backups, independent restores, original lab 8/16 stopped | Final P4 inventory against preflight, image/port/name/volume and protected source hashes |
+
+The current runtime publisher is deliberately limited to
+`P4_RUN_SYNTHETIC_V1` and `etl_ai_p4_synthetic.copied`. T02–T04 cannot be
+claimed by relabeling the one-row Run. The approved source contract, generated
+Hop bundle, typed target layout and independent verifier must be extended
+before those tests can cover the full P0 data oracle. Keep live dispatch off
+until every row above has direct platform evidence, recovery and resource
+gates pass, and no known blocker remains.
+
+P4-04h adds a bounded T08 case: an isolated one-shot loopback proxy forwards
+the real COMMIT then drops its reply. The dedicated writer reports unknown,
+the dedicated verifier confirms one final and one ledger, PostgreSQL persists
+the final receipt as UNKNOWN, a fresh reconciliation proof is human confirmed,
+and a retry proves ALREADY_PUBLISHED with unchanged counts. The test keeps
+the live queue paused and uses the existing backup/resource gates.
+
+Run from the canonical deployment checkout only after same-commit GitLab CI
+has passed and the fixed image is deployed. With the queue paused and lab
+stopped at its original limits, run `make backup-p4-vertica`, then
+`make restore-check-p4-vertica MANIFEST=/absolute/path/manifest.json`.
+Use the same fresh manifest for
+`make test-p4-runtime-api-lost-ack-vertica MANIFEST=/absolute/path/manifest.json`.
+On success, repeat offline backup and isolated restore verification. Inspect
+the live queue, lab limit and final/ledger test cleanup. A failure retains the
+physical scene for manual reconciliation and must not trigger automatic replay.
