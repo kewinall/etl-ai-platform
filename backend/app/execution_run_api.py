@@ -22,6 +22,10 @@ class IssueInput(BaseModel):
     fingerprint: str = Field(pattern='^[0-9a-f]{64}$')
 
 
+class RevokeInput(BaseModel):
+    reason: str = Field(min_length=10,max_length=2000,pattern=r'\S')
+
+
 @router.post('',status_code=201)
 def issue(project_id: UUID,job_id: UUID,data: IssueInput,actor: Identity,
           key: Key=None,etag: ETag=None):
@@ -33,18 +37,50 @@ def issue(project_id: UUID,job_id: UUID,data: IssueInput,actor: Identity,
             data.approval_id,data.fingerprint,etag))
 
 
+@router.get('')
+def history(project_id: UUID,job_id: UUID,environment_id: UUID,actor: Identity):
+    with connect() as conn:
+        authorize_data(conn,actor,project_id)
+        authorize_environment(conn,actor,project_id,environment_id,'execute')
+        service.job(conn,project_id,job_id)
+        rows=conn.execute('''SELECT * FROM execution_runs WHERE project_id=%s
+            AND job_id=%s AND environment_id=%s ORDER BY created_at DESC,id DESC LIMIT 20''',
+            (project_id,job_id,environment_id)).fetchall()
+        result=[]
+        for row in rows:
+            grant=conn.execute('SELECT * FROM execution_grants WHERE run_id=%s',
+                               (row['id'],)).fetchone()
+            task=conn.execute('SELECT * FROM queue_tasks WHERE run_id=%s',
+                              (row['id'],)).fetchone()
+            if not grant:
+                raise DomainError(409,'RUN_GRANT_UNAVAILABLE','執行授權紀錄不完整。')
+            result.append(execution_runs.public_run(row,grant,task))
+        return result
+
+
 @router.get('/{run_id}')
 def detail(project_id: UUID,job_id: UUID,run_id: UUID,actor: Identity):
     with connect() as conn:
-        authorize_data(conn,actor,project_id)
-        row=conn.execute('''SELECT * FROM execution_runs
-            WHERE project_id=%s AND job_id=%s AND id=%s''',
-            (project_id,job_id,run_id)).fetchone()
-        if not row:
-            raise DomainError(404,'RUN_NOT_FOUND','找不到此作業的執行確認。')
-        authorize_environment(conn,actor,project_id,row['environment_id'],'execute')
+        row=execution_runs.run_access(conn,actor,project_id,job_id,run_id)
         grant=conn.execute('SELECT * FROM execution_grants WHERE run_id=%s',
                            (run_id,)).fetchone()
+        task=conn.execute('SELECT * FROM queue_tasks WHERE run_id=%s',
+                          (run_id,)).fetchone()
         if not grant:
             raise DomainError(409,'RUN_GRANT_UNAVAILABLE','執行授權紀錄不完整。')
-        return execution_runs.public_run(row,grant)
+        return execution_runs.public_run(row,grant,task)
+
+
+@router.post('/{run_id}/revoke')
+def revoke(project_id: UUID,job_id: UUID,run_id: UUID,data: RevokeInput,
+           actor: Identity,key: Key=None):
+    def check(conn):
+        conn.execute('SELECT 1 FROM queue_control WHERE singleton FOR UPDATE')
+        run=execution_runs.run_access(conn,actor,project_id,job_id,run_id)
+        if run['requested_by']!=actor.id:
+            raise DomainError(403,'RUN_REQUESTER_REQUIRED','只有 Run 申請者可撤銷授權。')
+    return service.control_command(actor,key,{
+        'operation':'revoke_trial_run','project_id':str(project_id),
+        'job_id':str(job_id),'run_id':str(run_id),**data.model_dump()},
+        check,
+        lambda c: execution_runs.revoke(c,actor,project_id,job_id,run_id,data.reason))

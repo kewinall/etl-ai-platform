@@ -10,6 +10,17 @@ from app.contracts import DomainError, digest
 from app.events import emit
 
 
+def run_access(conn, actor, project_id, job_id, run_id):
+    authorize_data(conn,actor,project_id)
+    run=conn.execute('''SELECT * FROM execution_runs
+        WHERE project_id=%s AND job_id=%s AND id=%s''',
+        (project_id,job_id,run_id)).fetchone()
+    if not run:
+        raise DomainError(404,'RUN_NOT_FOUND','找不到此作業的執行確認。')
+    authorize_environment(conn,actor,project_id,run['environment_id'],'execute')
+    return run
+
+
 def access(conn, actor, project_id, job_id, approval_id):
     authorize_data(conn, actor, project_id)
     row = conn.execute('''SELECT r.environment_id FROM approvals a
@@ -93,12 +104,41 @@ def issue(conn,actor,project_id,job_id,approval_id,fingerprint,etag):
     return public_run(run,grant)
 
 
-def public_run(run,grant):
+def public_run(run,grant,task=None):
     return {key:run[key] for key in ('id','project_id','job_id','revision_id',
         'environment_id','approval_id','candidate_id','evaluation_receipt_id',
         'connection_id','requested_by','mode','snapshot','fingerprint','created_at')} | {
         'grant_state':grant['state'],'grant_expires_at':grant['expires_at'],
-        'dispatch_ready':False,'write_authorized':False}
+        'dispatch_ready':False,'write_authorized':False} | ({
+        'task_id':task['id'],'task_status':task['status'],
+        'reconciliation_required':task['status'] in {'RUNNING','UNKNOWN'}
+    } if task else {})
+
+
+def revoke(conn,actor,project_id,job_id,run_id,reason):
+    # Claim, expiry, and grant revocation serialize on the queue control row.
+    conn.execute('SELECT 1 FROM queue_control WHERE singleton FOR UPDATE')
+    run=run_access(conn,actor,project_id,job_id,run_id)
+    if run['requested_by']!=actor.id:
+        raise DomainError(403,'RUN_REQUESTER_REQUIRED','只有 Run 申請者可撤銷授權。')
+    grant=conn.execute('SELECT * FROM execution_grants WHERE run_id=%s FOR UPDATE',
+                       (run_id,)).fetchone()
+    if not grant or grant['state']!='ISSUED':
+        raise DomainError(409,'RUN_GRANT_UNAVAILABLE','此授權已撤銷或消耗。')
+    task=conn.execute('SELECT * FROM queue_tasks WHERE run_id=%s FOR UPDATE',
+                      (run_id,)).fetchone()
+    changed=conn.execute("UPDATE execution_grants SET state='REVOKED' WHERE run_id=%s RETURNING *",
+                         (run_id,)).fetchone()
+    if task and task['status']=='QUEUED':
+        task=conn.execute("""UPDATE queue_tasks SET status='CANCELLED',finished_at=now(),
+            reconciliation='RUN_GRANT_REVOKED' WHERE id=%s RETURNING *""",
+            (task['id'],)).fetchone()
+    emit(conn,actor.id,project_id,'run_grant_revoked',run_id,{
+        'reason':reason,'task_id':str(task['id']) if task else None,
+        'task_status':task['status'] if task else None,
+        'reconciliation_required':bool(task and task['status'] in {'RUNNING','UNKNOWN'})},
+        recipients=[actor.id])
+    return public_run(run,changed,task)
 
 
 def eligible(conn,project_id,run_id):

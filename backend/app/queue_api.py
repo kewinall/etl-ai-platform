@@ -34,7 +34,9 @@ def tasks(project_id: UUID, actor: Identity):
         rows = conn.execute('SELECT * FROM queue_tasks WHERE project_id=%s ORDER BY sequence DESC LIMIT 100',(project_id,)).fetchall()
         paused = conn.execute('SELECT paused FROM queue_control').fetchone()['paused']
         return {'paused':paused,'items':[queue.public_task(row) for row in rows],
-                'capabilities':{'controlled_test':True,'ai':False,'hop':False}}
+                'capabilities':{'controlled_test':True,'ai':False,'hop':False,
+                    'run_issue':not paused and os.environ.get('ETL_AI_P4_RUN_ISSUANCE')=='enabled',
+                    'p4_queue_binding':not paused and os.environ.get('ETL_AI_P4_QUEUE_BINDING')=='enabled'}}
 
 
 @router.post('',status_code=201)

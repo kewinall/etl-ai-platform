@@ -6,6 +6,7 @@ import { DesignIntent } from './DesignIntent'
 import { useEffect, useState } from 'react'
 import { api, ApiError, type Context, type Environment, type Job, type Revision } from './api'
 import { RequirementsForm } from './RequirementsForm'
+import { S4Preparation } from './S4Preparation'
 import { SourceContracts } from './SourceContracts'
 import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
@@ -135,6 +136,10 @@ function Editor({ base, jobId, context, environment, active, buffer, onBuffer, d
     {!designState.ready && <p className="notice">尚不能送出設計審核：{({ ENVIRONMENT_REQUIRED: '請先選擇環境', DESIGN_REQUIRED: '請先保存設計', REQUIREMENTS_REQUIRED: '請先保存需求', REQUIREMENTS_APPROVAL_REQUIRED: '請先完成目前環境的 S2 需求核准', DESIGN_CONTEXT_CHANGED: '設計或來源基準已變更，請更新設計', REQUIREMENTS_APPROVAL_STALE: '需求核准證據已變更，請重新核對', DESIGN_INTENT_REQUIRED: '請先人工確認目前設計的計數與轉換語意', DESIGN_INTENT_CHANGED: '語意確認與目前設計不一致，請重新核對' } as Record<string, string>)[designState.blocking_reason ?? ''] ?? designState.blocking_reason}</p>}
     {editable && <><Field label="設計審核人"><select value={reviewer} onChange={e => setReviewer(e.target.value)}><option value="">選擇合格審核人</option>{context.members.filter(m => m.roles.includes('reviewer') && m.eligible_roles.includes('reviewer') && context.grants.some(g => g.user_id === m.user_id && g.environment_id === environment?.id && g.actions.includes('review'))).map(m => <option key={m.user_id} value={m.user_id}>{m.username}</option>)}</select></Field>
       <button disabled={a.busy || !designState.ready || !design || !environment || !reviewer || body.dirty || stale} onClick={() => void a.run(async () => { await send(path + '/reviews', 'POST', { revision_id: job!.head_revision_id, environment_id: environment!.id, stage: 3, design_revision_id: design!.id, evidence: [], reviewer_id: reviewer }); await refresh(); a.setMessage('設計已送審，請到審核中心核對。') })}>送出設計審核</button></>}
-    <hr/>{canReadData ? <TestsetEditor path={path} designId={design?.id} designDirty={body.dirty || !!designBuffer?.dirty} environment={environment} editable={editable} canReview={context.roles.includes('reviewer')} active={active} buffer={testsetBuffer} onBuffer={onTestsetBuffer}/> : <p className="notice">測試集與樣本驗證需具備此專案的資料讀取資格。</p>}<hr/><div className="stage-list">{stages.map(s => <span key={s.stage} className={'stage ' + (!s.ready ? 'blocked' : '')}>{s.stage} {s.name}{!s.ready ? ' · 未就緒' : s.reviews.some(r => r.status === 'APPROVED') ? ' · 已核准' : s.reviews.some(r => r.status === 'PENDING') ? ' · 待審核' : ''}</span>)}</div>
+    <hr/>{canReadData ? <TestsetEditor path={path} designId={design?.id} designDirty={body.dirty || !!designBuffer?.dirty} environment={environment} editable={editable} canReview={context.roles.includes('reviewer')} active={active} buffer={testsetBuffer} onBuffer={onTestsetBuffer}/> : <p className="notice">測試集與樣本驗證需具備此專案的資料讀取資格。</p>}
+    <hr/><S4Preparation base={base} job={job} environment={environment} context={context}
+      dirty={body.dirty || stale || !!designBuffer?.dirty || !!testsetBuffer?.dirty}
+      active={active} onSubmitted={refresh}/>
+    <hr/><div className="stage-list">{stages.map(s => <span key={s.stage} className={'stage ' + (!s.ready ? 'blocked' : '')}>{s.stage} {s.name}{!s.ready ? ' · 未就緒' : s.reviews.some(r => r.status === 'APPROVED') ? ' · 已核准' : s.reviews.some(r => r.status === 'PENDING') ? ' · 待審核' : ''}</span>)}</div>
   </section>
 }
