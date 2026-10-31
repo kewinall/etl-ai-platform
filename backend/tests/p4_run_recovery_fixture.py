@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import psycopg
-from app import p4_write_intent, queue
+from app import p4_staging_attempt, p4_write_intent, queue
 from app.db import connect
 from app.identity import bootstrap_token
 from app.migrate import migrate
@@ -76,6 +76,10 @@ if mode == 'seed':
         intent = p4_write_intent.begin_write(claimed['id'],claimed['worker_id'],
                                              claimed['epoch'],claimed['lease_token'])
         assert intent['grant_consumed'] and intent['external_result'] == 'UNKNOWN'
+        os.environ['ETL_AI_P4_STAGING_PREPARE'] = 'enabled'
+        bundle = p4_staging_attempt.prepare_once(claimed['id'], claimed['worker_id'],
+                                                 claimed['epoch'], claimed['lease_token'])
+        assert bundle['intent_id'] == intent['intent_id']
         operator.close()
         owner.close()
         platform.close()
@@ -84,17 +88,21 @@ with connect() as conn:
     rows = conn.execute('''SELECT r.id,r.project_id,r.fingerprint,g.state,g.expires_at,
         g.consumed_at,t.id task_id,t.status,t.connection_id,
         w.id intent_id,w.epoch,w.worker_id,w.run_fingerprint,
-        p.scope_digest,p.snapshot_digest,p.snapshot
+        p.scope_digest,p.snapshot_digest,p.snapshot,
+        s.bound_hpl_sha256,s.staging_manifest_digest,s.staging_manifest
         FROM execution_runs r JOIN execution_grants g ON g.run_id=r.id
         JOIN queue_tasks t ON t.run_id=r.id
         JOIN execution_write_intents w ON w.run_id=r.id AND w.task_id=t.id
-        JOIN execution_publication_plans p ON p.intent_id=w.id AND p.run_id=r.id''').fetchall()
+        JOIN execution_publication_plans p ON p.intent_id=w.id AND p.run_id=r.id
+        JOIN execution_staging_attempts s ON s.intent_id=w.id AND s.run_id=r.id''').fetchall()
     assert len(rows) == 1
     row = rows[0]
     assert row['state'] == 'CONSUMED' and row['status'] == 'RUNNING'
     assert row['consumed_at'] and row['epoch'] == 1
     assert row['run_fingerprint'] == row['fingerprint']
     assert row['snapshot']['scope']['table'] == 'copied'
+    assert row['staging_manifest']['bound_hpl_sha256'] == row['bound_hpl_sha256']
+    assert row['staging_manifest']['manifest_digest'] == row['staging_manifest_digest']
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
@@ -103,4 +111,6 @@ with connect() as conn:
         'epoch': row['epoch'], 'consumed_at': row['consumed_at'].isoformat(),
         'connection_id': str(row['connection_id']),
         'scope_digest': row['scope_digest'],
-        'publication_plan_digest': row['snapshot_digest']}, sort_keys=True))
+        'publication_plan_digest': row['snapshot_digest'],
+        'staging_manifest_digest': row['staging_manifest_digest'],
+        'bound_hpl_sha256': row['bound_hpl_sha256']}, sort_keys=True))

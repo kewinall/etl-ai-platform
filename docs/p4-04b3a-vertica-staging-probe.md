@@ -12,4 +12,4 @@
 
 ## 後續邊界
 
-只有 staging 實測通過，才能進入 P4-04b3b 的實際 Run／lease／意圖綁定 worker。P4-04c 再實作 final/ledger 同交易、獨立結果核對及 UNKNOWN 恢復。試用平台的三個 P4 派工開關與佇列維持關閉。
+只有 staging 實測通過，才能進入 P4-04b3b 的實際 Run／lease／意圖綁定與單次 staging 嘗試記錄；P4-04b3c 再接受控 Hop worker。P4-04c 實作 final/ledger 同交易、獨立結果核對及 UNKNOWN 恢復。試用平台的 P4 派工開關與佇列維持關閉。
