@@ -139,16 +139,20 @@ def clone_contract(name, volume):
     return state
 
 
+def query(name, sql, *, timeout=45):
+    result = subprocess.run(['docker', 'exec', '-i', name, 'python3', '-c', QUERY_CODE],
+                            input=sql.encode(), capture_output=True, timeout=timeout,
+                            check=False)
+    if result.returncode or not result.stdout:
+        raise RuntimeError('P4 restore baseline query failed; output withheld')
+    return result.stdout.decode().strip()
+
+
 def counts(name):
     tables = ['etl_ai_p0_20261028.' + table for table in P0_TABLES]
     tables += list(P4_TABLES)
     sql = 'SELECT ' + ','.join('(SELECT COUNT(*) FROM ' + table + ')' for table in tables) + ';'
-    result = subprocess.run(['docker', 'exec', '-i', name, 'python3', '-c', QUERY_CODE],
-                            input=sql.encode(), capture_output=True, timeout=45,
-                            check=False)
-    if result.returncode or not result.stdout:
-        raise RuntimeError('P4 restore baseline query failed; output withheld')
-    fields = tuple(result.stdout.decode().strip().split('|'))
+    fields = tuple(query(name, sql).split('|'))
     if len(fields) != len(EXPECTED) or any(not field.strip().isdigit() for field in fields):
         raise RuntimeError('P4 restore baseline query malformed')
     return tuple(int(field.strip()) for field in fields)
@@ -201,17 +205,21 @@ def run(manifest_path):
         watcher.start()
         try:
             command(['docker', 'start', clone])
-            healthy = False
-            for _ in range(120):
+            ready = False
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
                 state = clone_contract(clone, volume)
-                if state['State'].get('Health', {}).get('Status') == 'healthy':
-                    healthy = True
-                    break
                 if violation.is_set() or not state['State']['Running']:
                     raise RuntimeError('P4 restore clone stopped before readiness')
+                try:
+                    if query(clone, 'SELECT 1;', timeout=5) == '1':
+                        ready = True
+                        break
+                except (RuntimeError, subprocess.TimeoutExpired):
+                    pass
                 time.sleep(1)
-            if not healthy:
-                raise RuntimeError('P4 restore clone did not become healthy')
+            if not ready:
+                raise RuntimeError('P4 restore clone SQL readiness timed out')
             actual = counts(clone)
             if actual != EXPECTED:
                 raise RuntimeError('P4 restore database baseline mismatch')
