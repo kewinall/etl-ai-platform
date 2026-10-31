@@ -3,7 +3,9 @@
 The persistent runtime namespaces never overlap disposable P0/P4 test tables.
 No live dispatch is enabled. This must run from the canonical deployment checkout.
 """
+import hashlib
 import json
+import re
 import shutil
 import subprocess
 import threading
@@ -41,6 +43,14 @@ TABLE_DDL = {
         _etl_row_seq INT NOT NULL,
         PRIMARY KEY (_etl_batch_key,_etl_row_seq) ENABLED);''',
 }
+STAGE_COLUMNS = (
+    ('c0001', 'varchar(4000)', 't'),
+    ('c0002', 'numeric(18,2)', 't'),
+)
+STAGE_BINDINGS = [
+    {'position': 1, 'stream_name': 'id', 'staging_column': 'c0001'},
+    {'position': 2, 'stream_name': 'amount', 'staging_column': 'c0002'},
+]
 EXPECTED_COLUMNS = {
     (RUNTIME, 'write_guard'): (
         ('scope', 'varchar(200)', 'f'), ('generation', 'int', 'f')),
@@ -99,7 +109,64 @@ def catalog_tables():
     return set(result.splitlines()) if result else set()
 
 
-def ensure_tables():
+def expected_stage_tables():
+    """Read committed, immutable PostgreSQL attempts; no candidate from Vertica."""
+    db_id = subprocess.run(
+        ['docker', 'compose', '-p', 'etl-ai-trial', '-f', str(ROOT / 'compose.yaml'),
+         'ps', '-q', 'db'], capture_output=True, text=True, check=True).stdout.strip()
+    if not re.fullmatch(r'[0-9a-f]{12,64}', db_id):
+        raise RuntimeError('P4 trial database unavailable for stage audit')
+    query = '''SELECT COALESCE(json_agg(json_build_object(
+        'run_id',a.run_id,'manifest',a.staging_manifest,
+        'manifest_digest',a.staging_manifest_digest,
+        'plan_schema',p.snapshot->>'staging_schema')),'[]'::json)
+        FROM execution_staging_attempts a
+        JOIN execution_publication_plans p ON p.intent_id=a.intent_id
+            AND p.project_id=a.project_id AND p.run_id=a.run_id
+        WHERE a.staging_manifest->>'staging_schema'='etl_ai_p4_stage'
+           OR p.snapshot->>'staging_schema'='etl_ai_p4_stage';'''
+    result = subprocess.run(
+        ['docker', 'exec', db_id, 'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
+         '-U', 'etl_ai', '-d', 'etl_ai', '-c', query],
+        capture_output=True, text=True, check=True)
+    if len(result.stdout) > 4 * 1024 * 1024:
+        raise RuntimeError('P4 stage audit catalog oversized')
+    try:
+        rows = json.loads(result.stdout)
+    except (TypeError, ValueError) as error:
+        raise RuntimeError('P4 stage audit catalog invalid') from error
+    if not isinstance(rows, list):
+        raise TypeError('P4 stage audit catalog invalid')
+    allowed = set()
+    for row in rows:
+        try:
+            manifest = row['manifest']
+            run_id = row['run_id']
+            table = 'stg_' + re.fullmatch(
+                r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+                run_id).group().replace('-', '')
+            digest = hashlib.sha256(json.dumps(
+                {key: value for key, value in manifest.items()
+                 if key != 'manifest_digest'}, sort_keys=True,
+                separators=(',', ':'), ensure_ascii=False,
+                allow_nan=False).encode()).hexdigest()
+            if (row['plan_schema'] != STAGE or
+                    manifest['run_id'] != run_id or
+                    manifest['staging_schema'] != STAGE or
+                    manifest['staging_table'] != table or
+                    manifest['staging_columns'] != STAGE_BINDINGS or
+                    manifest['staging_only'] is not True or
+                    manifest['final_write_authorized'] is not False or
+                    manifest['manifest_digest'] != row['manifest_digest'] or
+                    digest != row['manifest_digest'] or table in allowed):
+                raise ValueError('stage binding mismatch')
+        except (KeyError, AttributeError, TypeError, ValueError) as error:
+            raise RuntimeError('P4 committed stage attempt invalid') from error
+        allowed.add(table)
+    return allowed
+
+
+def ensure_tables(allowed_stage=()):
     for schema in SCHEMAS:
         if count("SELECT COUNT(*) FROM v_catalog.schemata WHERE schema_name='" +
                  schema + "';") == 0:
@@ -109,12 +176,14 @@ def ensure_tables():
             raise RuntimeError('P4 runtime schema owner mismatch')
     actual = catalog_tables()
     expected = {schema + '.' + name for schema, name in TABLE_DDL}
-    if actual - expected:
+    dynamic = {name.removeprefix(STAGE + '.') for name in actual - expected}
+    if (actual - expected != {STAGE + '.' + name for name in dynamic}
+            or not dynamic <= set(allowed_stage)):
         raise RuntimeError('unexpected object in P4 runtime schemas')
     for (schema, name), statement in TABLE_DDL.items():
         if schema + '.' + name not in actual:
             roles.admin(statement, private_sql=True)
-    if catalog_tables() != expected:
+    if catalog_tables() != expected | {STAGE + '.' + name for name in dynamic}:
         raise RuntimeError('P4 runtime table set mismatch')
     if count("SELECT COUNT(*) FROM v_catalog.tables WHERE table_schema IN "
              "('etl_ai_p4_runtime','etl_ai_p4_synthetic') "
@@ -128,6 +197,15 @@ def ensure_tables():
         actual_columns = tuple(tuple(line.split('|')) for line in value.splitlines())
         if actual_columns != columns:
             raise RuntimeError('P4 runtime column contract mismatch')
+    for table in dynamic:
+        value = roles.admin("SELECT column_name||'|'||LOWER(data_type)||'|'||is_nullable "
+                            "FROM v_catalog.columns WHERE table_schema='" + STAGE +
+                            "' AND table_name='" + table + "' ORDER BY ordinal_position;")
+        if tuple(tuple(line.split('|')) for line in value.splitlines()) != STAGE_COLUMNS:
+            raise RuntimeError('P4 stage column contract mismatch')
+        if count("SELECT COUNT(*) FROM v_catalog.tables WHERE table_schema='" + STAGE +
+                 "' AND table_name='" + table + "' AND owner_name='dbadmin';") != 1:
+            raise RuntimeError('P4 stage table owner mismatch')
     if count("SELECT COUNT(*) FROM etl_ai_p4_runtime.write_guard "
              "WHERE scope='etl_ai_p4_synthetic.copied';") == 0:
         if count('SELECT COUNT(*) FROM etl_ai_p4_runtime.write_guard;'):
@@ -140,6 +218,7 @@ def ensure_tables():
         if (schema, table) != (RUNTIME, 'write_guard') and count(
                 'SELECT COUNT(*) FROM ' + schema + '.' + table + ';') != 0:
             raise RuntimeError('P4 runtime target already contains data')
+    return dynamic
 
 
 def catalog_grants():
@@ -161,16 +240,21 @@ def catalog_grants():
     return actual
 
 
-def expected_grants():
+def expected_grants(stage_tables=()):
     expected = {(private.ROLES[role], kind, schema, name): value
                 for (role, kind, schema, name), value in PRIVILEGES.items()}
     for username in private.ROLES.values():
         expected[(username, 'RESOURCEPOOL', '', 'general')] = {'USAGE'}
+    for table in stage_tables:
+        if not re.fullmatch(r'stg_[0-9a-f]{32}', table):
+            raise RuntimeError('P4 stage grant name invalid')
+        expected[(private.ROLES['runner'], 'TABLE', STAGE, table)] = {'SELECT', 'INSERT'}
+        expected[(private.ROLES['verifier'], 'TABLE', STAGE, table)] = {'SELECT'}
     return expected
 
 
-def ensure_grants():
-    expected = expected_grants()
+def ensure_grants(stage_tables=()):
+    expected = expected_grants(stage_tables)
     for key, rights in catalog_grants().items():
         if key not in expected or not rights <= expected[key]:
             raise RuntimeError('unexpected preexisting P4 dedicated user grant')
@@ -179,15 +263,25 @@ def ensure_grants():
         target = 'SCHEMA ' + name if object_type == 'SCHEMA' else 'TABLE ' + schema + '.' + name
         roles.admin('GRANT ' + ','.join(sorted(privileges)) + ' ON ' + target +
                     ' TO ' + user + ';', private_sql=True)
+    for table in stage_tables:
+        target = 'TABLE ' + STAGE + '.' + table
+        roles.admin('GRANT SELECT,INSERT ON ' + target + ' TO ' +
+                    private.ROLES['runner'] + ';', private_sql=True)
+        roles.admin('GRANT SELECT ON ' + target + ' TO ' +
+                    private.ROLES['verifier'] + ';', private_sql=True)
 
 
-def verify_grants():
-    if catalog_grants() != expected_grants():
+def verify_grants(stage_tables=()):
+    if catalog_grants() != expected_grants(stage_tables):
         raise RuntimeError('P4 dedicated user grant matrix mismatch')
     if count("SELECT COUNT(*) FROM v_catalog.grants WHERE object_type='SCHEMA' "
              "AND object_name='etl_ai_p4_stage' AND grantee NOT IN "
              "('dbadmin','etl_ai_trial_runner','etl_ai_trial_verifier');"):
         raise RuntimeError('P4 staging schema has unexpected grantee')
+    if count("SELECT COUNT(*) FROM v_catalog.grants WHERE object_type='TABLE' "
+             "AND object_schema='etl_ai_p4_stage' AND grantee NOT IN "
+             "('dbadmin','etl_ai_trial_runner','etl_ai_trial_verifier');"):
+        raise RuntimeError('P4 stage table has unexpected grantee')
 
 
 def access(role, sql, *, allowed):
@@ -201,7 +295,7 @@ def access(role, sql, *, allowed):
         raise RuntimeError('P4 role privilege probe failed for ' + role)
 
 
-def verify_access():
+def verify_access(stage_tables=()):
     guard_update = ("UPDATE etl_ai_p4_runtime.write_guard SET generation=generation+1 "
                     "WHERE scope='etl_ai_p4_synthetic.copied'; ROLLBACK;")
     target_insert = ("INSERT INTO etl_ai_p4_synthetic.copied VALUES "
@@ -229,6 +323,14 @@ def verify_access():
         checks.append((role,
                        'SELECT 1 FROM etl_ai_p0_20261028.target_customer_counts LIMIT 1;',
                        False))
+    for table in stage_tables:
+        name = STAGE + '.' + table
+        checks.extend((
+            ('runner', 'SELECT COUNT(*) FROM ' + name + ';', True),
+            ('verifier', 'SELECT COUNT(*) FROM ' + name + ';', True),
+            ('verifier', "INSERT INTO " + name + " VALUES ('probe',10.25); ROLLBACK;", False),
+            ('fencer', 'SELECT COUNT(*) FROM ' + name + ';', False),
+        ))
     for role, sql, allowed in checks:
         access(role, sql, allowed=allowed)
     if count('SELECT COUNT(*) FROM etl_ai_p4_runtime.write_guard;') != 1:
@@ -285,14 +387,15 @@ def run():
         try:
             if not all(roles.role_exists(username) for username in private.ROLES.values()):
                 raise RuntimeError('P4 dedicated role missing')
-            ensure_tables()
-            ensure_grants()
-            verify_grants()
-            checked = verify_access()
+            stage_tables = ensure_tables(expected_stage_tables())
+            ensure_grants(stage_tables)
+            verify_grants(stage_tables)
+            checked = verify_access(stage_tables)
             if violation.is_set():
                 raise RuntimeError('P4 schema memory floor breached')
             return {'status': 'PASS', 'schema': list(SCHEMAS),
-                    'tables': sorted(schema + '.' + name for schema, name in TABLE_DDL),
+                    'tables': sorted([schema + '.' + name for schema, name in TABLE_DDL] +
+                                     [STAGE + '.' + name for name in stage_tables]),
                     'privilege_checks': checked,
                     'minimum_available_gib': round(minimum / 1024**2, 2)}
         finally:
@@ -316,6 +419,6 @@ def run():
 if __name__ == '__main__':
     try:
         print(json.dumps(run(), sort_keys=True))
-    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+    except (RuntimeError, TypeError, OSError, subprocess.SubprocessError) as error:
         print('P4 schema provisioning refused: ' + str(error), file=__import__('sys').stderr)
         raise SystemExit(1) from None
