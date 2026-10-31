@@ -20,7 +20,7 @@ SOURCE_SHA = {
 }
 
 
-def customer_case(fmt):
+def customer_spec(fmt):
     design, contracts = scenario(fmt)
     design['requirements'] = [{
         'id': 'R1', 'text': '計算各地區有效客戶',
@@ -43,7 +43,16 @@ def customer_case(fmt):
                    {'name': 'n_customers', 'type': 'INT64', 'nullable': False}]}
     source = (FIXTURES / f'customer.{fmt.lower()}').read_bytes()
     assert sha256(source).hexdigest() == SOURCE_SHA[fmt]
-    return plan(Design.model_validate(design), contracts), source
+    source_id = design['sources'][0]['source_id']
+    return design, contracts[source_id]['contract'], source
+
+
+def customer_case(fmt):
+    design, contract, raw = customer_spec(fmt)
+    source = design['sources'][0]
+    contracts = {source['source_id']: {
+        'revision_id': source['contract_revision_id'], 'contract': contract}}
+    return plan(Design.model_validate(design), contracts), raw
 
 
 @pytest.mark.parametrize('fmt', ['CSV', 'XLSX'])
