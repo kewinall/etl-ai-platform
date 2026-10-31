@@ -94,6 +94,8 @@ def original_contract():
     if (state['Config']['Hostname'] != '4d2487fbdc31'
             or state['Config']['User'] != '20000:20000'
             or state['HostConfig']['ShmSize'] != 2 * 1024**3
+            or state['HostConfig']['Ulimits'] != [
+                {'Name': 'nofile', 'Soft': 65536, 'Hard': 65536}]
             or state['ProcessLabel'] != 'system_u:system_r:container_t:' + LABEL_LEVEL):
         raise RuntimeError('P4 original lab runtime contract changed')
     mounts = {item['Destination']: item for item in state['Mounts']}
@@ -125,6 +127,8 @@ def clone_contract(name, volume):
             or state['HostConfig']['PortBindings']
             or state['HostConfig']['Memory'] != 6 * 1024**3
             or state['HostConfig']['MemorySwap'] != 6 * 1024**3
+            or state['HostConfig']['Ulimits'] != [
+                {'Name': 'nofile', 'Soft': 65536, 'Hard': 65536}]
             or state['Config']['Hostname'] != '4d2487fbdc31'
             or state['Config']['User'] != '20000:20000'
             or set(mounts) != {'/data', '/run/secrets/vertica_password'}
@@ -185,6 +189,7 @@ def run(manifest_path):
         command(['docker', 'create', '--name', clone, '--hostname', '4d2487fbdc31',
                  '--network', 'none', '--user', '20000:20000',
                  '--memory', '6g', '--memory-swap', '6g', '--shm-size', '2g',
+                 '--ulimit', 'nofile=65536:65536',
                  '--security-opt', 'no-new-privileges',
                  '--security-opt', 'label=level:' + LABEL_LEVEL,
                  '--mount', f'type=volume,source={volume},target=/data',
