@@ -38,7 +38,8 @@ os.environ['VSQL_PASSWORD']=Path('/run/secrets/vertica_password').read_text().st
 sql=sys.stdin.read()
 r=subprocess.run(['/opt/vertica/bin/vsql','-X','-h','127.0.0.1','-p','5433',
     '-U','dbadmin','-d','AIServer','-v','ON_ERROR_STOP=1','-A','-t'],
-    input=sql,text=True,capture_output=True)
+    input=sql,universal_newlines=True,
+    stdout=subprocess.PIPE,stderr=subprocess.PIPE)
 sys.stdout.write(r.stdout if r.returncode==0 else 'QUERY_FAILED')
 sys.exit(r.returncode)
 '''
