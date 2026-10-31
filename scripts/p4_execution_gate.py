@@ -38,8 +38,10 @@ def execute_grant(project_id, environment_id, actor_id):
     return result.stdout.strip() == 't'
 
 
-def task_binding(task_id, worker_id, epoch, lease_token):
+def task_binding(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
     """Derive scope and actor from one live P4 task; never accept actor from CLI."""
+    if phase not in {'ISSUED', 'STAGING_STARTED'}:
+        raise RuntimeError('invalid P4 task phase')
     task_id, worker_id = map(credentials.identity, (task_id, worker_id))
     if not isinstance(epoch, int) or epoch < 1:
         raise RuntimeError('invalid task epoch')
@@ -52,6 +54,25 @@ def task_binding(task_id, worker_id, epoch, lease_token):
          'ps', '-q', 'db'], check=True, capture_output=True, text=True).stdout.strip()
     if not db_id:
         raise RuntimeError('trial database unavailable')
+    started_joins = ("JOIN execution_write_intents w ON w.run_id=r.id "
+                     "AND w.task_id=t.id AND w.epoch=t.epoch AND w.worker_id=t.worker_id "
+                     "JOIN execution_publication_plans p ON p.intent_id=w.id "
+                     "AND p.project_id=t.project_id AND p.run_id=r.id "
+                     "JOIN execution_staging_attempts z ON z.intent_id=w.id "
+                     "AND z.project_id=t.project_id AND z.run_id=r.id ") if phase == 'STAGING_STARTED' else ''
+    grant_condition = ("x.state='CONSUMED' AND x.task_id=t.id AND x.epoch=t.epoch "
+                       "AND x.consumed_at IS NOT NULL "
+                       "AND w.run_fingerprint=r.fingerprint "
+                       "AND p.candidate_id=r.candidate_id "
+                       "AND p.environment_id=r.environment_id "
+                       "AND p.connection_id=r.connection_id "
+                       "AND z.bound_hpl_sha256=z.staging_manifest->>'bound_hpl_sha256' "
+                       "AND z.staging_manifest_digest=z.staging_manifest->>'manifest_digest' "
+                       "AND z.staging_manifest->>'run_id'=r.id::text "
+                       "AND z.staging_manifest->>'staging_schema'='etl_ai_p4_trial' "
+                       "AND z.staging_manifest->>'staging_table'='stg_' || replace(r.id::text,'-','') "
+                       if phase == 'STAGING_STARTED' else
+                       "x.state='ISSUED' AND x.expires_at>now() ")
     query = ("SELECT json_build_object('task_id',t.id,'run_id',r.id,"
              "'project_id',t.project_id,"
              "'environment_id',t.environment_id,'connection_id',t.connection_id,"
@@ -61,14 +82,14 @@ def task_binding(task_id, worker_id, epoch, lease_token):
              "AND r.job_id=t.job_id AND r.revision_id=t.revision_id "
              "AND r.environment_id=t.environment_id AND r.connection_id=t.connection_id "
              "AND r.requested_by=t.created_by "
-             "JOIN execution_grants x ON x.run_id=r.id "
+             "JOIN execution_grants x ON x.run_id=r.id " + started_joins +
              "JOIN approvals a ON a.project_id=r.project_id AND a.id=r.approval_id "
              "JOIN review_items s ON s.project_id=r.project_id AND s.id=a.review_id "
              "JOIN users u ON u.id=t.created_by "
              "JOIN memberships m ON m.project_id=t.project_id AND m.user_id=u.id "
              "JOIN environment_grants e ON e.project_id=t.project_id "
              "AND e.environment_id=t.environment_id AND e.user_id=u.id "
-             "WHERE NOT q.paused AND x.state='ISSUED' AND x.expires_at>now() "
+             "WHERE NOT q.paused AND " + grant_condition +
              "AND s.stage=4 AND s.status='APPROVED' "
              "AND a.fingerprint=r.snapshot->>'approval_fingerprint' "
              "AND NOT EXISTS(SELECT 1 FROM approval_invalidations i WHERE i.approval_id=a.id) "
@@ -193,6 +214,27 @@ def check_task(task_id, worker_id, epoch, lease_token):
         raise RuntimeError('P4 task changed during check')
     return {**result, 'result': 'P4_TASK_BOUND_CHECK_PASS',
             'task_id': binding['task_id'], 'run_id': binding['run_id'], 'epoch': epoch}
+
+
+def check_started_task(task_id, worker_id, epoch, lease_token):
+    """Recheck a consumed intent and unique attempt immediately before Hop."""
+    binding = task_binding(task_id, worker_id, epoch, lease_token,
+                           phase='STAGING_STARTED')
+    scope = (binding['project_id'], binding['environment_id'],
+             binding['connection_id'], binding['actor_id'])
+    result, first = checked_connection(*scope)
+    if task_binding(task_id, worker_id, epoch, lease_token,
+                    phase='STAGING_STARTED') != binding:
+        raise RuntimeError('P4 staging task changed during check')
+    _, second = checked_connection(*scope)
+    if second != first:
+        raise RuntimeError('P4 connection changed during check')
+    if task_binding(task_id, worker_id, epoch, lease_token,
+                    phase='STAGING_STARTED') != binding:
+        raise RuntimeError('P4 staging task changed during check')
+    return {**result, 'result': 'P4_STAGING_BOUND_CHECK_PASS',
+            'task_id': binding['task_id'], 'run_id': binding['run_id'],
+            'epoch': epoch, 'write_authorized': False}
 
 
 def main():

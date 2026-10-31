@@ -1,13 +1,18 @@
 """One Run, one consumed grant, one immutable external staging attempt."""
+import json
 import os
+import tarfile
 from hashlib import sha256
+from io import BytesIO
+from types import SimpleNamespace
 
 import psycopg
 import pytest
-from app import p3_candidates, p4_staging_attempt, p4_write_intent
+from app import p3_candidates, p4_staging_attempt, p4_worker_bridge, p4_write_intent
 from app.contracts import DomainError, digest
 from app.db import connect
 from test_auth import admin, auth_env
+from test_p4_activation import gate
 from test_p4_write_intent import claimed_run
 from test_reviews import review_project
 
@@ -108,3 +113,75 @@ def test_attempt_audit_failure_rolls_back_reservation(review_project, tmp_path,
     with connect() as conn:
         assert conn.execute('SELECT count(*) n FROM execution_staging_attempts WHERE run_id=%s',
                             (run['id'],)).fetchone()['n'] == 0
+
+
+def test_started_host_gate_requires_consumed_attempt_and_live_lease(
+        review_project, tmp_path, admin, monkeypatch):
+    _, _, _, run, task, _ = consumed(review_project, tmp_path,
+                                     admin, monkeypatch)
+    statements = []
+
+    def isolated_psql(args, **_kwargs):
+        if args[:2] == ['docker', 'compose']:
+            return SimpleNamespace(stdout='isolated-db')
+        assert args[:4] == ['docker', 'exec', 'isolated-db', 'psql']
+        statement = args[args.index('-c') + 1]
+        statements.append(statement)
+        with connect() as conn:
+            row = conn.execute(statement).fetchone()
+        return SimpleNamespace(stdout=json.dumps(row['json_build_object']) if row else '')
+
+    monkeypatch.setattr(gate.subprocess, 'run', isolated_psql)
+    with pytest.raises(RuntimeError, match='lease not current'):
+        gate.task_binding(str(task['id']), str(task['worker_id']),
+                          task['epoch'], task['lease_token'], phase='STAGING_STARTED')
+    monkeypatch.setenv('ETL_AI_P4_STAGING_PREPARE', 'enabled')
+    invoke(task)
+    with pytest.raises(RuntimeError, match='lease not current'):
+        gate.task_binding(str(task['id']), str(task['worker_id']),
+                          task['epoch'], task['lease_token'])
+    binding = gate.task_binding(str(task['id']), str(task['worker_id']),
+                                task['epoch'], task['lease_token'],
+                                phase='STAGING_STARTED')
+    assert binding['run_id'] == run['id'] and binding['task_id'] == str(task['id'])
+    assert "x.state='CONSUMED'" in statements[-1]
+    assert 'JOIN execution_staging_attempts z' in statements[-1]
+    monkeypatch.setattr(gate, 'checked_connection', lambda *_: (
+        {'result': 'P4_CONNECTION_GATE_PASS'}, ('stable',)))
+    assert gate.check_started_task(str(task['id']), str(task['worker_id']),
+                                   task['epoch'], task['lease_token'])['result'] == (
+                                       'P4_STAGING_BOUND_CHECK_PASS')
+    with connect() as conn:
+        conn.execute("UPDATE queue_tasks SET heartbeat_at=now()-interval '61 seconds' WHERE id=%s",
+                     (task['id'],))
+    with pytest.raises(RuntimeError, match='lease not current'):
+        gate.task_binding(str(task['id']), str(task['worker_id']),
+                          task['epoch'], task['lease_token'], phase='STAGING_STARTED')
+
+
+def test_bridge_bundle_contains_only_bound_bytes_and_rejects_source_tamper(
+        review_project, tmp_path, admin, monkeypatch):
+    _, _, _, run, task, _ = consumed(review_project, tmp_path,
+                                     admin, monkeypatch)
+    monkeypatch.setenv('ETL_AI_P4_STAGING_PREPARE', 'enabled')
+    prepared = invoke(task)
+    members = p4_worker_bridge.bundle_members(prepared)
+    output = BytesIO()
+    with tarfile.open(fileobj=output, mode='w') as archive:
+        for name, content in members:
+            p4_worker_bridge._add(archive, name, content)
+    with tarfile.open(fileobj=BytesIO(output.getvalue())) as archive:
+        assert archive.getnames() == ['bundle.json', 'bound.hpl', 'source-01']
+        envelope = json.load(archive.extractfile('bundle.json'))
+        assert envelope['run_id'] == run['id']
+        assert envelope['task_id'] == str(task['id'])
+        assert envelope['manifest']['bound_hpl_sha256'] == sha256(
+            archive.extractfile('bound.hpl').read()).hexdigest()
+        assert envelope['source_files'][0]['sha256'] == sha256(
+            archive.extractfile('source-01').read()).hexdigest()
+        assert task['lease_token'].encode() not in output.getvalue()
+    bad = {**prepared, 'sources': {
+        node_id: content + b'changed' for node_id, content in prepared['sources'].items()}}
+    with pytest.raises(DomainError) as changed:
+        p4_worker_bridge.bundle_members(bad)
+    assert changed.value.code == 'P4_STAGING_SOURCE_INTEGRITY'
