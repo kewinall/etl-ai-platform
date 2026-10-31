@@ -17,12 +17,15 @@ pytestmark = pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),
                                 reason='PostgreSQL required')
 
 
-def _ready(review_project, tmp_path):
+def _ready(review_project, tmp_path, *, target_schema='synthetic',
+           connection_ref='trial'):
     admin, client, user_id, base, job, review = review_project
     source_row = source(client, base, job)
     upload = ready_upload(client, base, source_row, tmp_path)
     assert choose(client, base, source_row, upload).status_code == 201
-    design_input = payload(client, base, job, review['revision_id'], source_row)
+    design_input = payload(client, base, job, review['revision_id'], source_row,
+                           target_schema=target_schema,
+                           connection_ref=connection_ref)
     design_response = save(client, base, job, design_input)
     assert design_response.status_code == 201, design_response.text
     design = design_response.json()

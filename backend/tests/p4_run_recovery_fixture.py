@@ -28,17 +28,17 @@ from test_execution_runs import setup_run
 from test_reviews import SPEC
 
 mode = sys.argv[1]
-assert mode in {'seed', 'verify', 'serve-controller'}
+assert mode in {'seed', 'verify', 'serve-controller', 'serve-controller-runtime'}
 t09 = None
 original = os.environ['ETL_AI_DATABASE_URL']
-if mode in {'seed', 'serve', 'serve-controller'}:
+if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
     with psycopg.connect(original) as conn:
         conn.execute('CREATE SCHEMA p4_run_recovery')
 os.environ['ETL_AI_DATABASE_URL'] = make_conninfo(
     original, options='-csearch_path=p4_run_recovery')
 migrate()
 
-if mode in {'seed', 'serve', 'serve-controller'}:
+if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         key = root / 'identity-key'
@@ -71,8 +71,13 @@ if mode in {'seed', 'serve', 'serve-controller'}:
               'reviewer_id': owner_id,
               'evidence': [{'artifact_id': artifact, 'kind': 'requirements'}]}
         review_project = (platform, owner, owner_id, base, job, s2)
+        runtime = mode == 'serve-controller-runtime'
+        if runtime:
+            os.environ['ETL_AI_P4_RUNTIME_STAGE'] = 'enabled'
         _, _, operator, _, _, _, _, _, route, approval = setup_run(
-            review_project, root, (platform, None, None))
+            review_project, root, (platform, None, None),
+            target_schema='etl_ai_p4_synthetic' if runtime else 'synthetic',
+            connection_ref='aiserver_trial' if runtime else 'trial')
         response = operator.post(route, json=approval, headers={'If-Match': '"2"'})
         assert response.status_code == 201, response.text
         run = response.json()
@@ -81,7 +86,7 @@ if mode in {'seed', 'serve', 'serve-controller'}:
             'environment_id': run['environment_id'], 'kind': 'HOP',
             'purpose': 'EXECUTE', 'run_id': run['id']})
         assert response.status_code == 201, response.text
-        if mode == 'serve-controller':
+        if mode in {'serve-controller', 'serve-controller-runtime'}:
             print(json.dumps({'ready': {
                 'run_id': run['id'], 'task_id': response.json()['id'],
                 'database_url': os.environ['ETL_AI_DATABASE_URL'],
@@ -276,7 +281,8 @@ with connect() as conn:
     assert len(rows) == 1
     row = rows[0]
     assert row['state'] == 'CONSUMED'
-    assert row['status'] == ('SUCCEEDED' if mode == 'serve-controller' else 'UNKNOWN')
+    assert row['status'] == ('SUCCEEDED' if mode in {
+        'serve-controller', 'serve-controller-runtime'} else 'UNKNOWN')
     assert row['consumed_at'] and row['epoch'] == 1
     assert row['run_fingerprint'] == row['fingerprint']
     assert row['snapshot']['scope']['table'] == 'copied'
@@ -309,7 +315,7 @@ with connect() as conn:
     request = conn.execute('''SELECT id,run_id,task_id,epoch,worker_id
         FROM execution_reconciliation_requests WHERE task_id=%s''',
         (row['task_id'],)).fetchone()
-    if mode == 'serve-controller':
+    if mode in {'serve-controller', 'serve-controller-runtime'}:
         assert request and request['run_id'] == row['id']
         assert row['status'] == 'SUCCEEDED'
         proof = conn.execute('''SELECT * FROM execution_reconciliation_observations

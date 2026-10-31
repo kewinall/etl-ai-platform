@@ -109,14 +109,7 @@ def catalog_tables():
     return set(result.splitlines()) if result else set()
 
 
-def expected_stage_tables():
-    """Read committed, immutable PostgreSQL attempts; no candidate from Vertica."""
-    db_id = subprocess.run(
-        ['docker', 'compose', '-p', 'etl-ai-trial', '-f', str(ROOT / 'compose.yaml'),
-         'ps', '-q', 'db'], capture_output=True, text=True, check=True).stdout.strip()
-    if not re.fullmatch(r'[0-9a-f]{12,64}', db_id):
-        raise RuntimeError('P4 trial database unavailable for stage audit')
-    query = '''SELECT COALESCE(json_agg(json_build_object(
+STAGE_CATALOG_QUERY = '''SELECT COALESCE(json_agg(json_build_object(
         'run_id',a.run_id,'manifest',a.staging_manifest,
         'manifest_digest',a.staging_manifest_digest,
         'plan_schema',p.snapshot->>'staging_schema')),'[]'::json)
@@ -125,16 +118,10 @@ def expected_stage_tables():
             AND p.project_id=a.project_id AND p.run_id=a.run_id
         WHERE a.staging_manifest->>'staging_schema'='etl_ai_p4_stage'
            OR p.snapshot->>'staging_schema'='etl_ai_p4_stage';'''
-    result = subprocess.run(
-        ['docker', 'exec', db_id, 'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
-         '-U', 'etl_ai', '-d', 'etl_ai', '-c', query],
-        capture_output=True, text=True, check=True)
-    if len(result.stdout) > 4 * 1024 * 1024:
-        raise RuntimeError('P4 stage audit catalog oversized')
-    try:
-        rows = json.loads(result.stdout)
-    except (TypeError, ValueError) as error:
-        raise RuntimeError('P4 stage audit catalog invalid') from error
+
+
+def stage_tables_from_rows(rows):
+    """Validate committed PostgreSQL rows before trusting any physical table."""
     if not isinstance(rows, list):
         raise TypeError('P4 stage audit catalog invalid')
     allowed = set()
@@ -164,6 +151,26 @@ def expected_stage_tables():
             raise RuntimeError('P4 committed stage attempt invalid') from error
         allowed.add(table)
     return allowed
+
+
+def expected_stage_tables():
+    """Read committed, immutable PostgreSQL attempts; no candidate from Vertica."""
+    db_id = subprocess.run(
+        ['docker', 'compose', '-p', 'etl-ai-trial', '-f', str(ROOT / 'compose.yaml'),
+         'ps', '-q', 'db'], capture_output=True, text=True, check=True).stdout.strip()
+    if not re.fullmatch(r'[0-9a-f]{12,64}', db_id):
+        raise RuntimeError('P4 trial database unavailable for stage audit')
+    result = subprocess.run(
+        ['docker', 'exec', db_id, 'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
+         '-U', 'etl_ai', '-d', 'etl_ai', '-c', STAGE_CATALOG_QUERY],
+        capture_output=True, text=True, check=True)
+    if len(result.stdout) > 4 * 1024 * 1024:
+        raise RuntimeError('P4 stage audit catalog oversized')
+    try:
+        rows = json.loads(result.stdout)
+    except (TypeError, ValueError) as error:
+        raise RuntimeError('P4 stage audit catalog invalid') from error
+    return stage_tables_from_rows(rows)
 
 
 def ensure_tables(allowed_stage=()):

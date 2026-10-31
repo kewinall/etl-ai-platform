@@ -20,14 +20,15 @@ __all__=['admin','auth_env','review_project']
 pytestmark=pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),reason='PostgreSQL required')
 
 
-def payload(c,base,job,requirement,source_value=None):
+def payload(c,base,job,requirement,source_value=None,*,
+            target_schema='synthetic',connection_ref='trial'):
     s=source_value or source(c,base,job)
     return {'requirement_revision_id':requirement,'design':{
         'requirements':[{'id':'R1','text':'保留來源欄位','acceptance':'id/amount 保持精確'}],
         'sources':[{'id':'input','source_id':s['source_id'],'contract_revision_id':s['id']}],
         'rules':[{'id':'output','op':'SELECT','input':'input','requirement_ids':['R1'],
                   'columns':[{'source':'id','target':'id'},{'source':'amount','target':'amount'}]}],
-        'output':'output','target':{'connection_ref':'trial','schema_name':'synthetic','table_name':'copied',
+        'output':'output','target':{'connection_ref':connection_ref,'schema_name':target_schema,'table_name':'copied',
                                   'fields':[field('id'),field('amount','DECIMAL',precision=18,scale=2)]}}}
 
 

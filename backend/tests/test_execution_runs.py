@@ -15,9 +15,12 @@ pytestmark=pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),
                               reason='PostgreSQL required')
 
 
-def setup_run(review_project,tmp_path,admin):
+def setup_run(review_project,tmp_path,admin,*,target_schema='synthetic',
+              connection_ref='trial'):
     platform,_,_=admin
-    owner,_,base,job,_,_,_,_,connection,body=prepared(review_project,tmp_path)
+    owner,_,base,job,_,_,_,_,connection,body=prepared(
+        review_project,tmp_path,target_schema=target_schema,
+        connection_ref=connection_ref)
     s4=submit(owner,base,job,body)
     approval=approve(owner,base,s4)
     assert approval.status_code==200,approval.text

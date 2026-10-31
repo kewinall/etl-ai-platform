@@ -17,9 +17,11 @@ pytestmark = pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),
                                 reason='PostgreSQL required')
 
 
-def prepared(review_project, tmp_path):
+def prepared(review_project, tmp_path, *, target_schema='synthetic',
+             connection_ref='trial'):
     _, client, user_id, base, job, review, design, route, body, source_row = _ready(
-        review_project, tmp_path)
+        review_project, tmp_path, target_schema=target_schema,
+        connection_ref=connection_ref)
     s3 = submit(client, base, job, request(review, design))
     assert approve(client, base, s3).status_code == 200
     candidate_response = client.post(route, json=body)
@@ -43,7 +45,7 @@ def prepared(review_project, tmp_path):
     receipt = evaluated.json()
     assert receipt['status'] == 'PASS', receipt
     connection_route = base + f'/environments/{review["environment_id"]}/connections'
-    created = client.post(connection_route, json={'connection_ref': 'trial',
+    created = client.post(connection_route, json={'connection_ref': connection_ref,
                                                   'database_name': 'AIServer'})
     assert created.status_code == 201, created.text
     connection = created.json()
