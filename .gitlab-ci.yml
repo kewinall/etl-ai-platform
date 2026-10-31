@@ -36,6 +36,7 @@ backend-test:
     - python scripts/export_design_schema.py --check
     - python scripts/export_ai_schema.py --check
     - PYTHONPATH=backend pytest -q backend/tests
+    - python scripts/test_p4_runtime_secrets.py
 
 image-build:
   stage: build

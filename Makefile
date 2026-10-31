@@ -3,7 +3,7 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME) -f compose.yaml
 PYTHON_IMAGE := python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
 BACKEND_RUN := docker run --rm --network host -v $(CURDIR)/backend:/work/backend:Z -v $(CURDIR)/scripts:/work/scripts:ro,z -v $(CURDIR)/contracts:/work/contracts:ro,z -w /work $(PYTHON_IMAGE)
 
-.PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy test-hop-source test-hop-select test-hop-filter test-hop-sort test-hop-numeric-cast test-hop-typed-source test-hop-temporal-cast test-hop-typed-filter test-hop-typed-sort test-hop-cast-matrix test-hop-composed test-hop-linear test-hop-append-draft test-hop-fixed-drafts test-hop-staging test-hop-staging-vertica test-p4-api-run-vertica test-hop-sandbox test-hop-real test-hop-tempdb test-hop-aggregate test-hop-dedup test-hop-join deploy-trial smoke-p1 smoke-p3-model smoke-p3-queue backup-verify rollback-trial
+.PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy test-hop-source test-hop-select test-hop-filter test-hop-sort test-hop-numeric-cast test-hop-typed-source test-hop-temporal-cast test-hop-typed-filter test-hop-typed-sort test-hop-cast-matrix test-hop-composed test-hop-linear test-hop-append-draft test-hop-fixed-drafts test-hop-staging test-hop-staging-vertica test-p4-api-run-vertica test-p4-runtime-secrets provision-p4-trial-roles test-hop-sandbox test-hop-real test-hop-tempdb test-hop-aggregate test-hop-dedup test-hop-join deploy-trial smoke-p1 smoke-p3-model smoke-p3-queue backup-verify rollback-trial
 
 preflight:
 	python3 scripts/preflight.py
@@ -80,6 +80,12 @@ test-hop-staging-vertica:
 
 test-p4-api-run-vertica:
 	python3 scripts/test_p4_api_run_vertica.py
+
+test-p4-runtime-secrets:
+	python3 scripts/test_p4_runtime_secrets.py
+
+provision-p4-trial-roles:
+	python3 scripts/p4_runtime_roles.py
 
 test-hop-sandbox:
 	python3 scripts/test_p4_hop_sandbox.py
