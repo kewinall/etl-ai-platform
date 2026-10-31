@@ -117,3 +117,28 @@ def test_verifier_audit_failure_rolls_back_receipt(review_project, tmp_path,
         record(task, facts)
     with connect() as conn:
         assert conn.execute('SELECT count(*) n FROM execution_staging_verifications').fetchone()['n'] == 0
+
+
+def test_runtime_receipt_binds_dedicated_verifier_to_immutable_stage(
+        review_project, tmp_path, admin, monkeypatch):
+    monkeypatch.setenv('ETL_AI_P4_RUNTIME_STAGE', 'enabled')
+    run, task, intent, bundle = setup(review_project, tmp_path, admin, monkeypatch)
+    assert bundle['manifest']['staging_schema'] == 'etl_ai_p4_stage'
+    monkeypatch.setenv('ETL_AI_P4_STAGE_RECEIPT', 'enabled')
+    facts = evidence(run, task, intent, bundle)
+    with pytest.raises(DomainError) as p0_role:
+        record(task, facts)
+    assert p0_role.value.code == 'P4_VERIFIER_EVIDENCE_INVALID'
+    facts.update(verifier_role='etl_ai_trial_verifier',
+                 verifier_program_sha256=verification.RUNTIME_PROGRAM_SHA256)
+    with pytest.raises(DomainError) as mixed_role:
+        record(task, {**facts, 'verifier_program_sha256': verification.PROGRAM_SHA256})
+    assert mixed_role.value.code == 'P4_VERIFIER_EVIDENCE_INVALID'
+    receipt = record(task, facts)
+    assert receipt['status'] == 'STAGING_VERIFIED'
+    with connect() as conn:
+        stored = conn.execute('''SELECT verifier_program_sha256,evidence
+            FROM execution_staging_verifications WHERE run_id=%s''',
+            (run['id'],)).fetchone()
+        assert stored['verifier_program_sha256'] == verification.RUNTIME_PROGRAM_SHA256
+        assert stored['evidence'] == facts

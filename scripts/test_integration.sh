@@ -21,7 +21,7 @@ docker build -t "$pg" database
 # PostgreSQL lifecycle integration case; never send .secrets or .state.
 docker build --pull=false -t "$gate_test" -f - scripts <<EOF
 FROM $run_id-test
-COPY p4_credentials.py p4_execution_gate.py p4_bound_bundle.py /work/scripts/
+COPY p4_credentials.py p4_execution_gate.py p4_bound_bundle.py p4_runtime_secrets.py /work/scripts/
 EOF
 # CI's Docker CLI image has no Python and its checkout path is not a host bind
 # path. Stream the two operator modules into an isolated helper image instead.

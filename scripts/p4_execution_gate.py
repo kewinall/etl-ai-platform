@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import p4_credentials as credentials
+import p4_runtime_secrets as runtime_secrets
 
 
 def execute_grant(project_id, environment_id, actor_id):
@@ -185,7 +186,8 @@ def p0_lab_credentials_present():
         raise RuntimeError('P0 trial credentials are not private')
 
 
-def checked_connection(project_id, environment_id, connection_id, actor_id):
+def checked_connection(project_id, environment_id, connection_id, actor_id,
+                       staging_schema=None):
     row = credentials.lookup(project_id, environment_id, connection_id)
     if row['credential_state'] != 'ACTIVE' or not row.get('verified_at'):
         raise RuntimeError('connection not verified and active')
@@ -194,13 +196,18 @@ def checked_connection(project_id, environment_id, connection_id, actor_id):
     if not execute_grant(project_id, environment_id, actor_id):
         raise RuntimeError('execute grant denied')
     source = row.get('credential_source', 'STAGED_HOST')
-    if source == 'P0_LAB':
+    if staging_schema not in {None, 'etl_ai_p4_trial', 'etl_ai_p4_stage'}:
+        raise RuntimeError('P4 staging destination invalid')
+    if source not in {'P0_LAB', 'STAGED_HOST'}:
+        raise RuntimeError('unknown credential source')
+    if staging_schema == 'etl_ai_p4_stage':
+        for role in ('runner', 'verifier', 'fencer'):
+            runtime_secrets.read(role)
+    elif source == 'P0_LAB':
         p0_lab_credentials_present()
-    elif source == 'STAGED_HOST':
+    else:
         for role in ('runner', 'verifier'):
             credential_present(row, role)
-    else:
-        raise RuntimeError('unknown credential source')
     result = {'result': 'P4_CONNECTION_GATE_PASS', 'project_id': str(row['project_id']),
               'environment_id': str(row['environment_id']), 'connection_id': str(row['id']),
               'write_authorized': False}
@@ -221,14 +228,18 @@ def check_task(task_id, worker_id, epoch, lease_token):
     binding = task_binding(task_id, worker_id, epoch, lease_token)
     scope = (binding['project_id'], binding['environment_id'],
              binding['connection_id'], binding['actor_id'])
-    result, first = checked_connection(*scope)
+    stage_mode = os.environ.get('ETL_AI_P4_RUNTIME_STAGE')
+    if stage_mode not in {None, 'enabled'}:
+        raise RuntimeError('P4 runtime stage mode invalid')
+    staging_schema = 'etl_ai_p4_stage' if stage_mode == 'enabled' else 'etl_ai_p4_trial'
+    result, first = checked_connection(*scope, staging_schema)
     # A revoke, pause, or worker fence during the connection check must fail.
     if task_binding(task_id, worker_id, epoch, lease_token) != binding:
         raise RuntimeError('P4 task changed during check')
     # Re-evaluate current authorization and credential metadata after the
     # lease read. A revoke or permission withdrawal during the first check
     # must not produce a passing pre-write result.
-    _, second = checked_connection(*scope)
+    _, second = checked_connection(*scope, staging_schema)
     if second != first:
         raise RuntimeError('P4 connection changed during check')
     if task_binding(task_id, worker_id, epoch, lease_token) != binding:
@@ -241,13 +252,17 @@ def check_started_task(task_id, worker_id, epoch, lease_token):
     """Recheck a consumed intent and unique attempt immediately before Hop."""
     binding = task_binding(task_id, worker_id, epoch, lease_token,
                            phase='STAGING_STARTED')
+    stage_mode = os.environ.get('ETL_AI_P4_RUNTIME_STAGE')
+    if stage_mode not in {None, 'enabled'} or binding['staging_schema'] != (
+            'etl_ai_p4_stage' if stage_mode == 'enabled' else 'etl_ai_p4_trial'):
+        raise RuntimeError('P4 started stage mode changed')
     scope = (binding['project_id'], binding['environment_id'],
              binding['connection_id'], binding['actor_id'])
-    result, first = checked_connection(*scope)
+    result, first = checked_connection(*scope, binding['staging_schema'])
     if task_binding(task_id, worker_id, epoch, lease_token,
                     phase='STAGING_STARTED') != binding:
         raise RuntimeError('P4 staging task changed during check')
-    _, second = checked_connection(*scope)
+    _, second = checked_connection(*scope, binding['staging_schema'])
     if second != first:
         raise RuntimeError('P4 connection changed during check')
     if task_binding(task_id, worker_id, epoch, lease_token,

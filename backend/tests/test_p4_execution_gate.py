@@ -148,7 +148,8 @@ def test_task_check_rejects_binding_change_during_gate(monkeypatch):
     assert result['result'] == 'P4_TASK_BOUND_CHECK_PASS'
     assert result['write_authorized'] is False
     assert observed == [(binding['project_id'], binding['environment_id'],
-                         binding['connection_id'], binding['actor_id'])] * 2
+                         binding['connection_id'], binding['actor_id'],
+                         'etl_ai_p4_trial')] * 2
     calls = iter((binding, {**binding, 'actor_id': str(uuid4())}))
     monkeypatch.setattr(gate, 'task_binding', lambda *_: next(calls))
     with pytest.raises(RuntimeError, match='changed during check'):
@@ -191,3 +192,39 @@ def test_task_check_refuses_permission_or_version_change_during_prewrite(monkeyp
     monkeypatch.setattr(gate, 'execute_grant', lambda *_: True)
     with pytest.raises(RuntimeError, match='connection changed during check'):
         gate.check_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)
+
+
+def test_runtime_stage_gate_reads_only_dedicated_roles(monkeypatch):
+    row = fixture_row()
+    row['credential_source'] = 'P0_LAB'
+    monkeypatch.setattr(gate.credentials, 'lookup', lambda *_: row)
+    monkeypatch.setattr(gate, 'execute_grant', lambda *_: True)
+    monkeypatch.setattr(gate, 'p0_lab_credentials_present', lambda: pytest.fail('P0 read'))
+    calls = []
+    monkeypatch.setattr(gate.runtime_secrets, 'read', lambda role: calls.append(role))
+    gate.checked_connection(row['project_id'], row['environment_id'], row['id'],
+                            str(uuid4()), 'etl_ai_p4_stage')
+    assert calls == ['runner', 'verifier', 'fencer']
+    row['credential_source'] = 'STAGED_HOST'
+    monkeypatch.setattr(gate, 'credential_present', lambda *_: pytest.fail('P0 host read'))
+    gate.checked_connection(row['project_id'], row['environment_id'], row['id'],
+                            str(uuid4()), 'etl_ai_p4_stage')
+    assert calls == ['runner', 'verifier', 'fencer'] * 2
+    monkeypatch.setattr(gate.runtime_secrets, 'read', lambda role: (
+        (_ for _ in ()).throw(RuntimeError('dedicated role missing'))
+        if role == 'verifier' else b'present'))
+    with pytest.raises(RuntimeError, match='dedicated role missing'):
+        gate.checked_connection(row['project_id'], row['environment_id'], row['id'],
+                                str(uuid4()), 'etl_ai_p4_stage')
+
+
+def test_started_gate_rejects_stage_mode_mismatch(monkeypatch):
+    binding = {'task_id': str(uuid4()), 'run_id': str(uuid4()),
+               'project_id': str(uuid4()), 'environment_id': str(uuid4()),
+               'connection_id': str(uuid4()), 'actor_id': str(uuid4()),
+               'epoch': 1, 'staging_schema': 'etl_ai_p4_stage',
+               'staging_manifest_digest': 'a' * 64, 'bound_hpl_sha256': 'b' * 64}
+    monkeypatch.setattr(gate, 'task_binding', lambda *_args, **_kwargs: binding)
+    monkeypatch.delenv('ETL_AI_P4_RUNTIME_STAGE', raising=False)
+    with pytest.raises(RuntimeError, match='stage mode changed'):
+        gate.check_started_task(binding['task_id'], str(uuid4()), 1, 'x' * 40)

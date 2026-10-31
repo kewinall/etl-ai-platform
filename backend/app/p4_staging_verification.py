@@ -15,6 +15,11 @@ from app.identity import token_digest
 PROFILE = 'P4_RUN_SYNTHETIC_V1'
 IMAGE_SHA256 = '4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4'
 PROGRAM_SHA256 = '69830e5a05a44ca8e9946d6ff7fa138d1103c684d6ab0b94aecbc124e86312ca'
+RUNTIME_PROGRAM_SHA256 = 'fa87c736b3a61594c7c0df2ee7f8cc9709c3fefb7722303def97e9c205b2ae5a'
+VERIFIERS = {
+    'etl_ai_p4_trial': ('etl_ai_p0_verifier', PROGRAM_SHA256),
+    'etl_ai_p4_stage': ('etl_ai_trial_verifier', RUNTIME_PROGRAM_SHA256),
+}
 FIELDS = frozenset({
     'profile', 'run_id', 'task_id', 'epoch', 'intent_id',
     'staging_manifest_digest', 'bound_hpl_sha256', 'staging_table',
@@ -28,14 +33,14 @@ def _reject(code, message):
     raise DomainError(409, code, message)
 
 
-def validate(evidence, task_id, epoch):
-    """Accept only the fixed P0 synthetic oracle's bounded, secret-free facts."""
+def validate(evidence, task_id, epoch, staging_schema=None):
+    """Accept a fixed oracle, then bind its identity to the sealed stage schema."""
     if not isinstance(evidence, dict) or set(evidence) != FIELDS:
         _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對證據格式不正確。')
     if (evidence['profile'] != PROFILE or
             evidence['verifier_image_sha256'] != IMAGE_SHA256 or
-            evidence['verifier_program_sha256'] != PROGRAM_SHA256 or
-            evidence['verifier_role'] != 'etl_ai_p0_verifier' or
+            (evidence['verifier_role'], evidence['verifier_program_sha256']) not in
+            VERIFIERS.values() or
             evidence['value_oracle'] != 'PASS' or
             evidence['read_only'] is not True or
             evidence['final_write'] is not False or
@@ -58,6 +63,11 @@ def validate(evidence, task_id, epoch):
     if (not isinstance(evidence['staging_table'], str) or
             evidence['staging_table'] != 'stg_' + UUID(evidence['run_id']).hex):
         _reject('P4_VERIFIER_EVIDENCE_INVALID', 'staging 目的地不一致。')
+    if (staging_schema is not None and
+            (staging_schema not in VERIFIERS or
+             (evidence['verifier_role'], evidence['verifier_program_sha256']) !=
+             VERIFIERS[staging_schema])):
+        _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對身分與 staging 目的地不一致。')
     return evidence
 
 
@@ -83,10 +93,12 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
             _reject('WORKER_FENCED', '工作已失聯或租約不符。')
         row = conn.execute('''SELECT w.id intent_id,w.run_id,w.task_id,w.epoch,w.worker_id,
                 w.project_id,a.staging_manifest,a.staging_manifest_digest,a.bound_hpl_sha256,
-                g.state grant_state
+                p.snapshot->>'staging_schema' plan_stage_schema,g.state grant_state
             FROM execution_write_intents w
             JOIN execution_staging_attempts a ON a.intent_id=w.id
                 AND a.project_id=w.project_id AND a.run_id=w.run_id
+            JOIN execution_publication_plans p ON p.intent_id=w.id
+                AND p.project_id=w.project_id AND p.run_id=w.run_id
             JOIN execution_grants g ON g.run_id=w.run_id
             WHERE w.project_id=%s AND w.task_id=%s AND w.epoch=%s AND w.worker_id=%s
             FOR SHARE OF w,a,g''',
@@ -103,9 +115,11 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
                         if key != 'manifest_digest'}) != row['staging_manifest_digest'] or
                 manifest.get('bound_hpl_sha256') != row['bound_hpl_sha256'] or
                 manifest.get('staging_table') != evidence['staging_table'] or
+                manifest.get('staging_schema') != row['plan_stage_schema'] or
                 manifest.get('staging_only') is not True or
                 manifest.get('final_write_authorized') is not False):
             _reject('P4_VERIFIER_SCOPE_CHANGED', 'staging 綁定內容已改變。')
+        validate(evidence, task_id, epoch, row['plan_stage_schema'])
         if conn.execute('SELECT 1 FROM execution_staging_verifications WHERE intent_id=%s',
                         (row['intent_id'],)).fetchone():
             _reject('P4_VERIFICATION_ALREADY_RECORDED', '本次獨立核對已記錄。')
@@ -119,7 +133,8 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PASS',%s,%s)''',
                 (row['intent_id'], task['project_id'], row['run_id'], task_id,
                  epoch, worker_id, row['staging_manifest_digest'],
-                 row['bound_hpl_sha256'], PROFILE, IMAGE_SHA256, PROGRAM_SHA256,
+                 row['bound_hpl_sha256'], PROFILE, IMAGE_SHA256,
+                 evidence['verifier_program_sha256'],
                  evidence['hop_output_rows'], evidence['verifier_rows'],
                  Jsonb(evidence), fingerprint))
         except UniqueViolation:
