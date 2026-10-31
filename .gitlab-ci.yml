@@ -38,6 +38,7 @@ backend-test:
     - PYTHONPATH=backend pytest -q backend/tests
     - python scripts/test_p4_runtime_secrets.py
     - python scripts/test_p4_runtime_schema.py
+    - python scripts/test_p4_vertica_backup.py
 
 image-build:
   stage: build
