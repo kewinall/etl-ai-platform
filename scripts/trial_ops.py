@@ -79,14 +79,25 @@ def validate_release(release):
             raise RuntimeError('fixed release image unavailable')
 
 
+def validate_ci_result(result, commit):
+    expected = {'verify-ci-commit','secret-check','frontend-check','backend-test','image-build'}
+    jobs = result['jobs']
+    current = [job for job in jobs if job.get('retried') is False]
+    if (result['project_id'] != 2 or result['sha'] != commit
+            or result['status'] != 'success'
+            or len(current) != len(expected)
+            or {job['name'] for job in current} != expected
+            or any(job['status'] != 'success' for job in current)
+            or any(type(job.get('retried')) is not bool for job in jobs)):
+        raise RuntimeError('same-commit GitLab CI gate not passed')
+
+
 def register_release(commit,pipeline):
     if not re.fullmatch('[0-9a-f]{40}',commit):
         raise RuntimeError('full commit SHA required')
-    code = f'p=Ci::Pipeline.find({int(pipeline)}); puts({{project_id:p.project_id,sha:p.sha,status:p.status,jobs:p.builds.map{{|b| {{name:b.name,status:b.status}}}}}}.to_json)'
+    code = f'p=Ci::Pipeline.find({int(pipeline)}); puts({{project_id:p.project_id,sha:p.sha,status:p.status,jobs:p.builds.map{{|b| {{name:b.name,status:b.status,retried:b.retried?}}}}}}.to_json)'
     result = json.loads(run(['docker','exec','gitlab-lab','gitlab-rails','runner',code]).splitlines()[-1])
-    expected = {'verify-ci-commit','secret-check','frontend-check','backend-test','image-build'}
-    if result['project_id']!=2 or result['sha']!=commit or result['status']!='success' or {j['name'] for j in result['jobs']}!=expected or any(j['status']!='success' for j in result['jobs']):
-        raise RuntimeError('same-commit GitLab CI gate not passed')
+    validate_ci_result(result, commit)
     source = run(['git','show',commit+':compose.yaml'])
     config = json.loads(run(['docker','compose','--project-directory',str(ROOT),'-p',PROJECT,'-f','-','config','--format','json'],input=source.encode()))
     if set(config['services']) not in ({'db','api','outbox','web'},

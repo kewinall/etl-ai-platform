@@ -7,3 +7,5 @@
 隔離整合實測走完整 API Run → Hop staging → staging verifier → publication reservation → Vertica final／ledger → 獨立 final verifier → PostgreSQL final 收據，回讀證據摘要一致。T05–T07 的資料庫層正反案例維持通過；備份還原 fixture 另外用明確標記的合成收據驗證非空持久化，它不代表真實外部寫入。
 
 **P4 尚未完成**：需重現 T08 真實 COMMIT ACK 遺失、T09 舊 worker 失聯及新派工受阻，並加入 UNKNOWN 的人工核對與安全結案。live P4 flags 與佇列維持關閉；固定合成 profile 不能套用任意業務目標。
+
+本批 CI 首次 image-build 因 Alpine 套件站暫時 DNS 失敗，GitLab 以同 commit 重試後全數成功。部署登記器原先連已重試的歷史失敗 job 一併計算而誤拒絕；已改為明確要求同 pipeline／SHA 的五個「目前有效」job 各一且全成功，任何缺少、重複或仍失敗的有效 job 仍拒絕。用真實重試 pipeline 及反例單元測試驗證。
