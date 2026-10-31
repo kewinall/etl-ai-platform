@@ -95,7 +95,7 @@ def writer_container_name(task_id):
 
 
 def _java(network, name, source, args, role, password, *, test_mode=False):
-    if role not in {'runner', 'verifier'} or not 1 <= len(password) <= 128 or (
+    if role not in {'runner', 'verifier', 'fencer'} or not 1 <= len(password) <= 128 or (
             b'\n' in password or b'\r' in password):
         raise RuntimeError('P4 trial credential invalid')
     if test_mode and (role != 'runner' or args[-1] not in {

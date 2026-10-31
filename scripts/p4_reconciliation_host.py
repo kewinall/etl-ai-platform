@@ -10,7 +10,15 @@ import subprocess
 from uuid import UUID
 
 import p4_final_ledger
+import p4_runtime_schema as runtime_schema
+import p4_runtime_secrets as runtime_secrets
+import p4_runtime_stage_table as runtime_stage
+import p4_runtime_staging as runtime_staging
 from p4_verifier_probe import IMAGE
+
+RUNTIME_FENCE_DIGEST = '992a2b12f8258b62722c786352ae2e73646cb68e071c5f9619295d033322046e'
+RUNTIME_ABSENT_DIGEST = '945560bcc31332e195947da4d7d79c2b965ed5c5ad1349d37f08ec106e082b4c'
+RUNTIME_FINAL_DIGEST = '9a20dfb3672e02c23b2cfe46d9b8452751f6128ed91b13d6716063aa41f0b0a2'
 
 
 def _call(bridge, action, task_id, evidence=None):
@@ -41,26 +49,44 @@ def _writer_absent(name):
         raise RuntimeError('P4 writer process state unavailable')
 
 
-def observe_committed(bridge, task_id, network, verifier_password):
-    """Return an immutable proof only when a fresh, real verifier says committed."""
-    if not isinstance(task_id, str) or str(UUID(task_id)) != task_id:
-        raise RuntimeError('P4 task identity invalid')
+def _scope(bridge, task_id):
     scope = _call(bridge, 'scope', task_id)
     required = {'profile', 'project_id', 'run_id', 'task_id', 'epoch',
                 'worker_id', 'request_id', 'intent_id', 'contract_digest',
-                'scope_key', 'final_evidence_digest'}
+                'scope_key', 'final_evidence_digest', 'staging_schema'}
     if (set(scope) != required or scope['task_id'] != task_id
             or scope['profile'] != 'P4_RUN_SYNTHETIC_V1'
+            or not isinstance(scope['staging_schema'], str)
+            or scope['staging_schema'] not in p4_final_ledger.DESTINATIONS
             or any(not re.fullmatch(r'[0-9a-f]{64}', scope[key])
                    for key in ('contract_digest', 'scope_key'))
             or (scope['final_evidence_digest'] is not None
                 and not re.fullmatch(r'[0-9a-f]{64}', scope['final_evidence_digest']))):
         raise RuntimeError('P4 reconciliation scope invalid')
+    return ({key: value for key, value in scope.items()
+             if key != 'staging_schema'}, scope['staging_schema'])
+
+
+def _runtime_gate(network):
+    runtime_stage._lab_gate()
+    runtime_staging._network(network)
+    runtime_schema.verify_grants(runtime_schema.expected_stage_tables())
+
+
+def observe_committed(bridge, task_id, network, verifier_password):
+    """Return an immutable proof only when a fresh, real verifier says committed."""
+    if not isinstance(task_id, str) or str(UUID(task_id)) != task_id:
+        raise RuntimeError('P4 task identity invalid')
+    scope, stage = _scope(bridge, task_id)
+    runtime = stage == 'etl_ai_p4_stage'
+    if runtime:
+        _runtime_gate(network)
     name = p4_final_ledger.writer_container_name(task_id)
     _writer_absent(name)
-    source = p4_final_ledger._fixed_source(
-        'P4FinalVerifier.java', p4_final_ledger.VERIFIER_DIGEST)
-    password = verifier_password()
+    source_name = 'P4RuntimeFinalVerifier.java' if runtime else 'P4FinalVerifier.java'
+    program_digest = RUNTIME_FINAL_DIGEST if runtime else p4_final_ledger.VERIFIER_DIGEST
+    source = p4_final_ledger._fixed_source(source_name, program_digest)
+    password = runtime_secrets.read('verifier') if runtime else verifier_password()
     try:
         result = p4_final_ledger._java(
             network, name + '-verify', source,
@@ -73,7 +99,7 @@ def observe_committed(bridge, task_id, network, verifier_password):
         raise RuntimeError('P4 final/ledger absent or inconsistent; retain UNKNOWN')
     evidence = {**scope,
                 'verifier_image_sha256': IMAGE.removeprefix('sha256:'),
-                'verifier_program_sha256': p4_final_ledger.VERIFIER_DIGEST,
+                'verifier_program_sha256': program_digest,
                 'final_rows': result['final_rows'],
                 'ledger_rows': result['ledger_rows'],
                 'read_only': result['read_only'],
@@ -101,36 +127,31 @@ def observe_absent(bridge, task_id, network, fence_password,
     """Fence the exact old Run before accepting a read-only zero-row proof."""
     if not isinstance(task_id, str) or str(UUID(task_id)) != task_id:
         raise RuntimeError('P4 task identity invalid')
-    scope = _call(bridge, 'scope', task_id)
-    required = {'profile', 'project_id', 'run_id', 'task_id', 'epoch',
-                'worker_id', 'request_id', 'intent_id', 'contract_digest',
-                'scope_key', 'final_evidence_digest'}
-    if (set(scope) != required or scope['task_id'] != task_id
-            or scope['profile'] != 'P4_RUN_SYNTHETIC_V1'
-            or any(not re.fullmatch(r'[0-9a-f]{64}', scope[key])
-                   for key in ('contract_digest', 'scope_key'))
-            or (scope['final_evidence_digest'] is not None
-                and not re.fullmatch(r'[0-9a-f]{64}', scope['final_evidence_digest']))):
-        raise RuntimeError('P4 reconciliation scope invalid')
+    scope, stage = _scope(bridge, task_id)
+    runtime = stage == 'etl_ai_p4_stage'
+    if runtime:
+        _runtime_gate(network)
     name = p4_final_ledger.writer_container_name(task_id)
     _writer_absent(name)
-    source = p4_final_ledger._fixed_source(
-        'P4RunFence.java', p4_final_ledger.FENCE_DIGEST)
-    password = fence_password()
+    fence_name = 'P4RuntimeRunFence.java' if runtime else 'P4RunFence.java'
+    fence_digest = RUNTIME_FENCE_DIGEST if runtime else p4_final_ledger.FENCE_DIGEST
+    source = p4_final_ledger._fixed_source(fence_name, fence_digest)
+    password = runtime_secrets.read('fencer') if runtime else fence_password()
     try:
         fenced = p4_final_ledger._java(
             network, name + '-fence', source,
             [scope['run_id'], scope['scope_key'], task_id],
-            'runner', password)
+            'fencer' if runtime else 'runner', password)
     finally:
         password = b''
     _writer_absent(name)
     if fenced not in ({'status': 'FENCE_COMMITTED'},
                       {'status': 'ALREADY_FENCED'}):
         raise RuntimeError('P4 external fence not committed; retain UNKNOWN')
-    source = p4_final_ledger._fixed_source(
-        'P4AbsentVerifier.java', p4_final_ledger.ABSENT_DIGEST)
-    password = verifier_password()
+    absent_name = 'P4RuntimeAbsentVerifier.java' if runtime else 'P4AbsentVerifier.java'
+    absent_digest = RUNTIME_ABSENT_DIGEST if runtime else p4_final_ledger.ABSENT_DIGEST
+    source = p4_final_ledger._fixed_source(absent_name, absent_digest)
+    password = runtime_secrets.read('verifier') if runtime else verifier_password()
     try:
         result = p4_final_ledger._java(
             network, name + '-absent-verify', source,
@@ -144,8 +165,8 @@ def observe_absent(bridge, task_id, network, fence_password,
         raise RuntimeError('P4 fenced absence oracle mismatch; retain UNKNOWN')
     evidence = {**scope,
                 'verifier_image_sha256': IMAGE.removeprefix('sha256:'),
-                'verifier_program_sha256': p4_final_ledger.ABSENT_DIGEST,
-                'fence_program_sha256': p4_final_ledger.FENCE_DIGEST,
+                'verifier_program_sha256': absent_digest,
+                'fence_program_sha256': fence_digest,
                 'fenced': True,
                 'final_rows': 0, 'ledger_rows': 0, 'read_only': True,
                 'verdict': 'VERIFIED_ABSENT',

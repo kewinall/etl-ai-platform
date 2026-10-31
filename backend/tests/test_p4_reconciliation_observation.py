@@ -39,7 +39,9 @@ def setup(review_project, tmp_path, admin, monkeypatch, *, save_final=True):
     assert requested.status_code == 201, requested.text
     monkeypatch.setenv('ETL_AI_P4_RECONCILE_OBSERVER', 'enabled')
     scope = p4_reconciliation.observation_scope(task['id'])
-    evidence = {**scope,
+    assert scope['staging_schema'] == 'etl_ai_p4_trial'
+    evidence = {**{key: value for key, value in scope.items()
+                   if key != 'staging_schema'},
                 'verifier_image_sha256': p4_final_verification.IMAGE_SHA256,
                 'verifier_program_sha256': p4_final_verification.PROGRAM_SHA256,
                 'final_rows': 1, 'ledger_rows': 1, 'read_only': True,

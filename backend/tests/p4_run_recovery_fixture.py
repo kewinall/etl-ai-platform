@@ -245,8 +245,10 @@ if mode in {'seed', 'serve', 'serve-controller'}:
             # the real stopped-writer and verifier path separately.
             os.environ['ETL_AI_P4_RECONCILE_OBSERVER'] = 'enabled'
             scope = p4_reconciliation.observation_scope(claimed['id'])
+            assert scope['staging_schema'] == 'etl_ai_p4_trial'
             proof = p4_reconciliation.record_observation(claimed['id'], {
-                **scope,
+                **{key: value for key, value in scope.items()
+                   if key != 'staging_schema'},
                 'verifier_image_sha256': p4_final_verification.IMAGE_SHA256,
                 'verifier_program_sha256': p4_final_verification.PROGRAM_SHA256,
                 'final_rows': 1, 'ledger_rows': 1, 'read_only': True,

@@ -13,6 +13,7 @@ from app.access import authorize_data, authorize_environment
 from app.contracts import DomainError, digest
 from app.db import connect
 from app.events import emit
+from app.p4_publication_contract import DESTINATIONS
 from app.p4_staging_verification import IMAGE_SHA256, PROFILE
 
 OBSERVATION_FIELDS = frozenset({
@@ -25,6 +26,8 @@ OBSERVATION_FIELDS = frozenset({
 })
 FENCE_PROGRAM_SHA256 = '7f6c38f9e7fbab54cd9013c0597bc9c503bb79f88257f045ea26e1bca1accd03'
 ABSENT_PROGRAM_SHA256 = 'b3c9cf3473dad1f74f25fe0dd00a0f55751e420b21a501f46050de951b4f2285'
+RUNTIME_FENCE_PROGRAM_SHA256 = '992a2b12f8258b62722c786352ae2e73646cb68e071c5f9619295d033322046e'
+RUNTIME_ABSENT_PROGRAM_SHA256 = '945560bcc31332e195947da4d7d79c2b965ed5c5ad1349d37f08ec106e082b4c'
 ABSENT_FIELDS = OBSERVATION_FIELDS | {'fence_program_sha256', 'fenced'}
 
 
@@ -61,6 +64,9 @@ def _basis(conn, task_id):
             or attempt['epoch'] != task['epoch']
             or attempt['contract_digest'] != digest(attempt['contract'])
             or attempt['contract']['scope_key'] != attempt['scope_digest']
+            or DESTINATIONS.get(attempt['contract'].get('staging_schema')) != (
+                attempt['contract'].get('target_schema'),
+                attempt['contract'].get('target_table'))
             or (final is not None and (
                 final['intent_id'] != attempt['intent_id']
                 or final['run_id'] != task['run_id']
@@ -86,12 +92,14 @@ def observation_scope(task_id: UUID):
             'contract_digest': attempt['contract_digest'],
             'scope_key': attempt['scope_digest'],
             'final_evidence_digest': final['evidence_digest'] if final else None,
+            'staging_schema': attempt['contract']['staging_schema'],
         }
 
 
 def _expected(task, request, attempt, final, verdict):
     if verdict not in {'VERIFIED_COMMITTED', 'VERIFIED_ABSENT'}:
         raise DomainError(409, 'P4_OBSERVATION_INVALID', '核對結果不正確。')
+    runtime = attempt['contract']['staging_schema'] == 'etl_ai_p4_stage'
     expected = {
             'profile': PROFILE, 'project_id': str(task['project_id']),
             'run_id': str(task['run_id']), 'task_id': str(task['id']),
@@ -102,8 +110,10 @@ def _expected(task, request, attempt, final, verdict):
             'final_evidence_digest': final['evidence_digest'] if final else None,
             'verifier_image_sha256': IMAGE_SHA256,
             'verifier_program_sha256': (
-                p4_final_verification.PROGRAM_SHA256 if verdict ==
-                'VERIFIED_COMMITTED' else ABSENT_PROGRAM_SHA256),
+                (p4_final_verification.RUNTIME_PROGRAM_SHA256 if runtime else
+                 p4_final_verification.PROGRAM_SHA256) if verdict ==
+                'VERIFIED_COMMITTED' else (RUNTIME_ABSENT_PROGRAM_SHA256 if
+                                            runtime else ABSENT_PROGRAM_SHA256)),
             'final_rows': 1 if verdict == 'VERIFIED_COMMITTED' else 0,
             'ledger_rows': 1 if verdict == 'VERIFIED_COMMITTED' else 0,
             'read_only': True, 'verdict': verdict,
@@ -111,7 +121,8 @@ def _expected(task, request, attempt, final, verdict):
             'writer_process_state': 'ABSENT', 'automatic_replay': False,
         }
     if verdict == 'VERIFIED_ABSENT':
-        expected.update(fence_program_sha256=FENCE_PROGRAM_SHA256,
+        expected.update(fence_program_sha256=(RUNTIME_FENCE_PROGRAM_SHA256 if runtime
+                                               else FENCE_PROGRAM_SHA256),
                         fenced=True)
     return expected
 

@@ -682,6 +682,7 @@ def run():
                     'worker_id': str(uuid4()), 'request_id': str(uuid4()),
                     'intent_id': str(uuid4()), 'contract_digest': '2' * 64,
                     'scope_key': absent_scope, 'final_evidence_digest': None,
+                    'staging_schema': 'etl_ai_p4_trial',
                 }
                 host_observations = []
 
@@ -693,7 +694,8 @@ def run():
                     if action != 'observe' or evidence is None:
                         raise RuntimeError('P4 absent host bridge action invalid')
                     if (any(evidence.get(key) != value
-                            for key, value in host_scope.items()) or
+                            for key, value in host_scope.items()
+                            if key != 'staging_schema') or
                             evidence.get('verdict') != 'VERIFIED_ABSENT' or
                             evidence.get('fenced') is not True or
                             evidence.get('final_rows') != 0 or
