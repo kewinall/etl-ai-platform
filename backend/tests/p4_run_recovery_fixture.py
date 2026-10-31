@@ -8,7 +8,13 @@ from pathlib import Path
 from uuid import uuid4
 
 import psycopg
-from app import p4_staging_attempt, p4_staging_verification, p4_write_intent, queue
+from app import (
+    p4_publication_attempt,
+    p4_staging_attempt,
+    p4_staging_verification,
+    p4_write_intent,
+    queue,
+)
 from app.contracts import digest
 from app.db import connect
 from app.identity import bootstrap_token
@@ -115,6 +121,11 @@ if mode in {'seed', 'serve', 'serve-controller'}:
                 claimed['id'], claimed['worker_id'], claimed['epoch'],
                 claimed['lease_token'], facts)
             assert receipt['status'] == 'STAGING_VERIFIED'
+            os.environ['ETL_AI_P4_PUBLICATION_ATTEMPT'] = 'enabled'
+            reserved = p4_publication_attempt.reserve_once(
+                claimed['id'], claimed['worker_id'], claimed['epoch'],
+                claimed['lease_token'])
+            assert reserved['status'] == 'PUBLICATION_ATTEMPT_RESERVED'
             operator.close()
             owner.close()
             platform.close()
@@ -149,6 +160,13 @@ with connect() as conn:
                      (row['intent_id'],)).fetchone(),
         conn.execute('SELECT * FROM execution_staging_verifications WHERE intent_id=%s',
                      (row['intent_id'],)).fetchone())
+    publication_attempt = conn.execute('''SELECT * FROM execution_publication_attempts
+        WHERE intent_id=%s''', (row['intent_id'],)).fetchone()
+    if mode != 'serve-controller':
+        assert publication_attempt
+        assert publication_attempt['contract'] == publication
+        assert publication_attempt['contract_digest'] == digest(publication)
+        assert publication_attempt['external_result'] == 'UNKNOWN'
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
@@ -161,5 +179,7 @@ with connect() as conn:
         'staging_manifest_digest': row['staging_manifest_digest'],
         'bound_hpl_sha256': row['bound_hpl_sha256'],
         'verification_digest': verification['evidence_digest'],
-        'publication_contract_digest': digest(publication)},
+        'publication_contract_digest': digest(publication),
+        'publication_attempt_digest': (publication_attempt['contract_digest']
+                                       if publication_attempt else None)},
         sort_keys=True))
