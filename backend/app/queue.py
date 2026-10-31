@@ -1,10 +1,12 @@
 """Durable controlled-test and AI proposal queue, without model or ETL execution."""
+import os
 import re
 import secrets
 from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
+from app import execution_runs
 from app.access import Actor, authorize, authorize_environment
 from app.ai_gateway import ProposalInput
 from app.contracts import DomainError, digest
@@ -18,10 +20,27 @@ def lock_control(conn):
     return conn.execute('SELECT * FROM queue_control WHERE singleton FOR UPDATE').fetchone()
 
 
-def enqueue(conn, actor, project_id, job_id, revision_id, environment_id, kind, purpose):
+def enqueue(conn, actor, project_id, job_id, revision_id, environment_id, kind, purpose,
+            run_id=None):
     # Lock order is control -> job, shared by dispatch and command mutations.
     lock_control(conn)
-    if purpose == 'CONTROLLED_TEST':
+    connection_id = None
+    if purpose == 'P4_EXECUTION':
+        if os.environ.get('ETL_AI_P4_QUEUE_BINDING') != 'enabled':
+            raise DomainError(409, 'CAPABILITY_NOT_READY', 'P4 派工尚未開放。')
+        if kind != 'HOP' or run_id is None:
+            raise DomainError(422, 'RUN_BINDING_REQUIRED', 'P4 工作必須綁定 Run。')
+        run, _ = execution_runs.eligible(conn, project_id, run_id)
+        if (run['requested_by'] != actor.id or run['job_id'] != job_id
+                or run['revision_id'] != revision_id
+                or run['environment_id'] != environment_id):
+            raise DomainError(409, 'RUN_SCOPE_MISMATCH', '執行確認與排入範圍不一致。')
+        if conn.execute('SELECT 1 FROM queue_tasks WHERE run_id=%s', (run_id,)).fetchone():
+            raise DomainError(409, 'RUN_ALREADY_QUEUED', '此 Run 已有一筆佇列工作。')
+        connection_id = run['connection_id']
+    elif run_id is not None:
+        raise DomainError(422, 'RUN_BINDING_UNEXPECTED', '此類工作不可綁定 Run。')
+    elif purpose == 'CONTROLLED_TEST':
         authorize_environment(conn, actor, project_id, environment_id, 'execute')
     elif purpose == 'AI_PROPOSAL' and kind == 'AI':
         authorize(conn, actor, project_id, roles={'project_admin'})
@@ -39,10 +58,13 @@ def enqueue(conn, actor, project_id, job_id, revision_id, environment_id, kind, 
     count = conn.execute("SELECT count(*) n FROM queue_tasks WHERE project_id=%s AND status IN ('QUEUED','RUNNING','UNKNOWN')", (project_id,)).fetchone()['n']
     if count >= limit:
         raise DomainError(429, 'PROJECT_QUEUE_FULL', '此專案已達佇列配額。')
-    row = conn.execute('''INSERT INTO queue_tasks(id,project_id,job_id,revision_id,environment_id,created_by,kind,purpose)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-        (uuid4(),project_id,job_id,revision_id,environment_id,actor.id,kind,purpose)).fetchone()
-    emit(conn,actor.id,project_id,'queue_enqueued',row['id'],{'kind':kind,'purpose':purpose})
+    row = conn.execute('''INSERT INTO queue_tasks(id,project_id,job_id,revision_id,environment_id,
+        created_by,kind,purpose,connection_id,run_id)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+        (uuid4(),project_id,job_id,revision_id,environment_id,actor.id,kind,purpose,
+         connection_id,run_id)).fetchone()
+    emit(conn,actor.id,project_id,'queue_enqueued',row['id'],
+         {'kind':kind,'purpose':purpose,'run_id':str(run_id) if run_id else None})
     return public_task(row)
 
 
@@ -90,7 +112,10 @@ def expire(conn):
 def claim(kind, worker_id, purpose='CONTROLLED_TEST'):
     if kind not in {'AI','HOP'}:
         raise ValueError('unsupported queue kind')
-    if purpose not in {'CONTROLLED_TEST','AI_PROPOSAL'} or purpose == 'AI_PROPOSAL' and kind != 'AI':
+    if (purpose not in {'CONTROLLED_TEST','AI_PROPOSAL','P4_EXECUTION'}
+            or purpose == 'AI_PROPOSAL' and kind != 'AI'
+            or purpose == 'P4_EXECUTION' and
+                (kind != 'HOP' or os.environ.get('ETL_AI_P4_QUEUE_BINDING') != 'enabled')):
         raise ValueError('unsupported queue purpose')
     with connect() as conn:
         control = lock_control(conn)
@@ -109,6 +134,14 @@ def claim(kind, worker_id, purpose='CONTROLLED_TEST'):
                                                (row['project_id'],row['environment_id'])).fetchone()
                     if not environment or environment['mode'] != 'TRIAL':
                         raise DomainError(409,'AI_TRIAL_ONLY','AI 提案目前僅供隔離試用環境。')
+                elif purpose == 'P4_EXECUTION':
+                    run, _ = execution_runs.eligible(conn,row['project_id'],row['run_id'])
+                    if (run['job_id'] != row['job_id'] or
+                            run['revision_id'] != row['revision_id'] or
+                            run['environment_id'] != row['environment_id'] or
+                            run['connection_id'] != row['connection_id'] or
+                            run['requested_by'] != row['created_by']):
+                        raise DomainError(409,'RUN_SCOPE_MISMATCH','執行確認與佇列工作不一致。')
                 else:
                     authorize_environment(conn,Actor(row['created_by']),row['project_id'],row['environment_id'],'execute')
                 current = job(conn,row['project_id'],row['job_id'],lock=True)

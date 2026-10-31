@@ -52,10 +52,31 @@ def task_binding(task_id, worker_id, epoch, lease_token):
          'ps', '-q', 'db'], check=True, capture_output=True, text=True).stdout.strip()
     if not db_id:
         raise RuntimeError('trial database unavailable')
-    query = ("SELECT json_build_object('task_id',t.id,'project_id',t.project_id,"
+    query = ("SELECT json_build_object('task_id',t.id,'run_id',r.id,"
+             "'project_id',t.project_id,"
              "'environment_id',t.environment_id,'connection_id',t.connection_id,"
              "'actor_id',t.created_by,'epoch',t.epoch) FROM queue_tasks t "
-             "JOIN queue_control q ON q.singleton WHERE NOT q.paused "
+             "JOIN queue_control q ON q.singleton "
+             "JOIN execution_runs r ON r.project_id=t.project_id AND r.id=t.run_id "
+             "AND r.job_id=t.job_id AND r.revision_id=t.revision_id "
+             "AND r.environment_id=t.environment_id AND r.connection_id=t.connection_id "
+             "AND r.requested_by=t.created_by "
+             "JOIN execution_grants x ON x.run_id=r.id "
+             "JOIN approvals a ON a.project_id=r.project_id AND a.id=r.approval_id "
+             "JOIN review_items s ON s.project_id=r.project_id AND s.id=a.review_id "
+             "JOIN users u ON u.id=t.created_by "
+             "JOIN memberships m ON m.project_id=t.project_id AND m.user_id=u.id "
+             "JOIN environment_grants e ON e.project_id=t.project_id "
+             "AND e.environment_id=t.environment_id AND e.user_id=u.id "
+             "WHERE NOT q.paused AND x.state='ISSUED' AND x.expires_at>now() "
+             "AND s.stage=4 AND s.status='APPROVED' "
+             "AND a.fingerprint=r.snapshot->>'approval_fingerprint' "
+             "AND NOT EXISTS(SELECT 1 FROM approval_invalidations i WHERE i.approval_id=a.id) "
+             "AND u.active AND u.auth_version::text=r.snapshot->>'requester_auth_version' "
+             "AND 'operator'=ANY(u.eligible_roles) AND 'operator'=ANY(m.roles) "
+             "AND (('data_reader'=ANY(u.eligible_roles) AND 'data_reader'=ANY(m.roles)) "
+             "OR ('source_owner'=ANY(u.eligible_roles) AND 'source_owner'=ANY(m.roles))) "
+             "AND 'execute'=ANY(e.actions) "
              "AND t.id='" + task_id + "' AND t.worker_id='" + worker_id +
              "' AND t.epoch=" + str(epoch) + " AND t.lease_digest='" + lease_digest +
              "' AND t.kind='HOP' AND t.purpose='P4_EXECUTION' "
@@ -69,7 +90,7 @@ def task_binding(task_id, worker_id, epoch, lease_token):
         raise RuntimeError('P4 task lease not current')
     row = json.loads(result.stdout)
     if (row['task_id'] != task_id or row['epoch'] != epoch or
-            any(not row.get(key) for key in ('project_id','environment_id',
+            any(not row.get(key) for key in ('run_id','project_id','environment_id',
                                              'connection_id','actor_id'))):
         raise RuntimeError('P4 task binding invalid')
     return row
@@ -171,7 +192,7 @@ def check_task(task_id, worker_id, epoch, lease_token):
     if task_binding(task_id, worker_id, epoch, lease_token) != binding:
         raise RuntimeError('P4 task changed during check')
     return {**result, 'result': 'P4_TASK_BOUND_CHECK_PASS',
-            'task_id': binding['task_id'], 'epoch': epoch}
+            'task_id': binding['task_id'], 'run_id': binding['run_id'], 'epoch': epoch}
 
 
 def main():

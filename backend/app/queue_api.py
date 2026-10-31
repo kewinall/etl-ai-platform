@@ -1,11 +1,13 @@
+import os
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 
-from app import queue, service
+from app import execution_runs, queue, service
 from app.access import Actor, authorize, authorize_environment, current_actor
+from app.contracts import DomainError
 from app.db import connect
 
 router = APIRouter(prefix='/api/projects/{project_id}/queue')
@@ -19,7 +21,7 @@ class QueueInput(BaseModel):
     environment_id: UUID
     kind: Literal['AI','HOP']
     purpose: Literal['CONTROLLED_TEST','EXECUTE']
-
+    run_id: UUID | None = None
 
 class ReconcileInput(BaseModel):
     reason: str = Field(min_length=10,max_length=2000)
@@ -37,9 +39,23 @@ def tasks(project_id: UUID, actor: Identity):
 
 @router.post('',status_code=201)
 def enqueue(project_id: UUID, data: QueueInput, actor: Identity, key: Key=None):
-    return service.control_command(actor,key,{'operation':'enqueue','project_id':str(project_id),**data.model_dump(mode='json')},
-        lambda c: authorize_environment(c,actor,project_id,data.environment_id,'execute'),
-        lambda c: queue.enqueue(c,actor,project_id,data.job_id,data.revision_id,data.environment_id,data.kind,data.purpose))
+    def check(conn):
+        # Keep the P4 command lock order aligned with claim: control -> Run -> job.
+        if data.purpose == 'EXECUTE':
+            queue.lock_control(conn)
+        authorize_environment(conn,actor,project_id,data.environment_id,'execute')
+        if (data.purpose == 'EXECUTE' and
+                os.environ.get('ETL_AI_P4_QUEUE_BINDING') != 'enabled'):
+            raise DomainError(409,'CAPABILITY_NOT_READY','P4 派工尚未開放。')
+        if data.purpose == 'EXECUTE' and data.run_id is not None:
+            run,_ = execution_runs.eligible(conn,project_id,data.run_id)
+            if run['requested_by'] != actor.id:
+                raise DomainError(403,'RUN_REQUESTER_REQUIRED','只有 Run 申請者可排入工作。')
+    return service.control_command(actor,key,{'operation':'enqueue','project_id':str(project_id),
+        **data.model_dump(mode='json',exclude_none=True)},
+        check,
+        lambda c: queue.enqueue(c,actor,project_id,data.job_id,data.revision_id,data.environment_id,
+            data.kind,'P4_EXECUTION' if data.purpose == 'EXECUTE' else data.purpose,data.run_id))
 
 
 @router.post('/{task_id}/reconcile-test')

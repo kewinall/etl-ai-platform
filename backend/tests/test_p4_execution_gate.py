@@ -106,7 +106,7 @@ def test_p0_lab_source_uses_scoped_metadata_gate_without_copy(monkeypatch):
 
 def test_task_binding_derives_actor_and_requires_live_p4_lease(monkeypatch):
     task_id, worker_id = str(uuid4()), str(uuid4())
-    row = {'task_id': task_id, 'project_id': str(uuid4()),
+    row = {'task_id': task_id, 'run_id': str(uuid4()), 'project_id': str(uuid4()),
            'environment_id': str(uuid4()), 'connection_id': str(uuid4()),
            'actor_id': str(uuid4()), 'epoch': 3}
     expected_digest = hashlib.sha256(('x' * 40).encode()).hexdigest()
@@ -124,6 +124,8 @@ def test_task_binding_derives_actor_and_requires_live_p4_lease(monkeypatch):
     assert gate.task_binding(task_id, worker_id, 3, 'x' * 40) == row
     statement = statements[0]
     for invariant in ("NOT q.paused", "t.kind='HOP'", "t.purpose='P4_EXECUTION'",
+                      "x.state='ISSUED'", "x.expires_at>now()", "s.stage=4",
+                      "r.id=t.run_id", "u.auth_version::text",
                       "t.status='RUNNING'", "t.connection_id IS NOT NULL",
                       "t.heartbeat_at>now()-interval '20 seconds'", expected_digest):
         assert invariant in statement
@@ -134,7 +136,7 @@ def test_task_binding_derives_actor_and_requires_live_p4_lease(monkeypatch):
 
 
 def test_task_check_rejects_binding_change_during_gate(monkeypatch):
-    binding = {'task_id': str(uuid4()), 'project_id': str(uuid4()),
+    binding = {'task_id': str(uuid4()), 'run_id': str(uuid4()), 'project_id': str(uuid4()),
                'environment_id': str(uuid4()), 'connection_id': str(uuid4()),
                'actor_id': str(uuid4()), 'epoch': 1}
     observed = []
@@ -154,7 +156,7 @@ def test_task_check_rejects_binding_change_during_gate(monkeypatch):
 
 
 def test_task_check_refuses_connection_revoke_during_prewrite(monkeypatch):
-    binding = {'task_id': str(uuid4()), 'project_id': str(uuid4()),
+    binding = {'task_id': str(uuid4()), 'run_id': str(uuid4()), 'project_id': str(uuid4()),
                'environment_id': str(uuid4()), 'connection_id': str(uuid4()),
                'actor_id': str(uuid4()), 'epoch': 1}
     active = fixture_row()
@@ -171,7 +173,7 @@ def test_task_check_refuses_connection_revoke_during_prewrite(monkeypatch):
 
 
 def test_task_check_refuses_permission_or_version_change_during_prewrite(monkeypatch):
-    binding = {'task_id': str(uuid4()), 'project_id': str(uuid4()),
+    binding = {'task_id': str(uuid4()), 'run_id': str(uuid4()), 'project_id': str(uuid4()),
                'environment_id': str(uuid4()), 'connection_id': str(uuid4()),
                'actor_id': str(uuid4()), 'epoch': 1}
     row = fixture_row()

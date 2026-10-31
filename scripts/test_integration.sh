@@ -46,11 +46,14 @@ done
 docker run --rm --name "$run_id-test" --network "$run_id" --memory 768m --user 10001:10001 \
     -v "$run_id-blobs:/tmp/artifacts" \
     -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
-    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$gate_test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_ai_queue.py tests/test_ai_proposal_api.py tests/test_reviews.py tests/test_requirements_questions.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py tests/test_parser_dispatch.py tests/test_source_intakes.py tests/test_active_sources.py tests/test_design_versions.py tests/test_testsets.py tests/test_evaluation_receipts.py tests/test_design_reviews.py tests/test_p3_candidates.py tests/test_p4_connections.py tests/test_p4_activation.py tests/test_execution_reviews.py tests/test_execution_runs.py
+    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$gate_test" pytest -q tests/test_auth.py tests/test_data.py tests/test_events.py tests/test_queue.py tests/test_ai_queue.py tests/test_ai_proposal_api.py tests/test_reviews.py tests/test_requirements_questions.py tests/test_todos.py tests/test_ops_contract.py tests/test_health.py tests/test_source_contracts.py tests/test_source_reviews.py tests/test_uploads.py tests/test_parser_dispatch.py tests/test_source_intakes.py tests/test_active_sources.py tests/test_design_versions.py tests/test_testsets.py tests/test_evaluation_receipts.py tests/test_design_reviews.py tests/test_p3_candidates.py tests/test_p4_connections.py tests/test_p4_activation.py tests/test_execution_reviews.py tests/test_execution_runs.py tests/test_p4_queue_binding.py
 # Retain real receipts and two selection versions in a dedicated recovery schema.
 recovery_before=$(docker run --rm --network "$run_id" --memory 768m --user 10001:10001 \
     -v "$run_id-blobs:/tmp/artifacts" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
     -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$run_id-test" python tests/parser_recovery_fixture.py seed)
+p4_recovery_before=$(docker run --rm --network "$run_id" --memory 768m --user 10001:10001 \
+    -v "$run_id-blobs:/tmp/artifacts" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test \
+    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$gate_test" python tests/p4_run_recovery_fixture.py seed)
 # Verify the same nonempty source/intake artifact hierarchy with the operator's
 # actual backup archive contract before copying to an independent volume.
 docker run --rm --network none --user 10001:10001 -v "$run_id-blobs:/artifacts:ro" \
@@ -90,3 +93,9 @@ recovery_after=$(docker run --rm --network "$run_id" --memory 768m --user 10001:
 test -n "$recovery_before"
 test "$recovery_before" = "$recovery_after"
 printf '%s\n' 'Nonempty parser receipts, selection history, dataset and original bytes independently restored PASS'
+p4_recovery_after=$(docker run --rm --network "$run_id" --memory 768m --user 10001:10001 \
+    -v "$run_id-restored-blobs:/tmp/artifacts:ro" -e ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_restored \
+    -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$gate_test" python tests/p4_run_recovery_fixture.py verify)
+test -n "$p4_recovery_before"
+test "$p4_recovery_before" = "$p4_recovery_after"
+printf '%s\n' 'Nonempty P4 Run, grant and task independently restored PASS'

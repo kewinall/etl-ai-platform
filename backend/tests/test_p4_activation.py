@@ -192,8 +192,12 @@ def test_p4_task_scope_and_purpose_are_constrained_without_public_dispatch(queue
             conn.execute('''UPDATE queue_tasks SET purpose='P4_EXECUTION',connection_id=%s
                 WHERE id=%s''', (uuid4(), UUID(task_id)))
         conn.rollback()
-        row = conn.execute('''UPDATE queue_tasks SET purpose='P4_EXECUTION',connection_id=%s
-            WHERE id=%s RETURNING purpose,kind,connection_id''',
-            (UUID(connection['id']), UUID(task_id))).fetchone()
-        assert row == {'purpose': 'P4_EXECUTION', 'kind': 'HOP',
-                       'connection_id': UUID(connection['id'])}
+        # P4 now also requires an immutable Run binding; a connection alone
+        # cannot turn a controlled test into an execution task.
+        with pytest.raises(Error):
+            conn.execute('''UPDATE queue_tasks SET purpose='P4_EXECUTION',connection_id=%s
+                WHERE id=%s''', (UUID(connection['id']), UUID(task_id)))
+        conn.rollback()
+        row = conn.execute('SELECT purpose,connection_id,run_id FROM queue_tasks WHERE id=%s',
+                           (UUID(task_id),)).fetchone()
+        assert row == {'purpose': 'CONTROLLED_TEST', 'connection_id': None, 'run_id': None}

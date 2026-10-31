@@ -1,0 +1,89 @@
+"""Seed and independently verify a nonempty P4 Run, grant, and queued task."""
+import json
+import os
+import secrets
+import sys
+import tempfile
+from pathlib import Path
+
+import psycopg
+from app import execution_runs
+from app.db import connect
+from app.identity import bootstrap_token
+from app.migrate import migrate
+from psycopg.conninfo import make_conninfo
+from test_auth import ORIGIN, activate, client, create_user, sign_in
+from test_execution_runs import setup_run
+from test_reviews import SPEC
+
+mode = sys.argv[1]
+assert mode in {'seed', 'verify'}
+original = os.environ['ETL_AI_DATABASE_URL']
+if mode == 'seed':
+    with psycopg.connect(original) as conn:
+        conn.execute('CREATE SCHEMA p4_run_recovery')
+os.environ['ETL_AI_DATABASE_URL'] = make_conninfo(
+    original, options='-csearch_path=p4_run_recovery')
+migrate()
+
+if mode == 'seed':
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        key = root / 'identity-key'
+        key.write_bytes(secrets.token_bytes(32))
+        os.environ.update(ETL_AI_IDENTITY_KEY_FILE=str(key), ETL_AI_ORIGIN=ORIGIN,
+                          ETL_AI_MODE='trial_http', ETL_AI_P4_RUN_ISSUANCE='enabled',
+                          ETL_AI_P4_QUEUE_BINDING='enabled')
+        platform = client()
+        password = secrets.token_urlsafe(20)
+        assert activate(platform, bootstrap_token(), 'p4-restore-owner', password).status_code == 200
+        assert sign_in(platform, 'p4-restore-owner', password).status_code == 200
+        owner, _, owner_id = create_user(platform, roles=[
+            'project_admin', 'editor', 'reviewer', 'data_reader', 'source_owner'])
+        project = platform.post('/api/projects', json={
+            'name': 'P4 Run recovery', 'owner_id': owner_id}).json()['id']
+        base = f'/api/projects/{project}'
+        assert owner.put(base + f'/members/{owner_id}', json={'roles': [
+            'project_admin', 'editor', 'reviewer', 'data_reader', 'source_owner']}).status_code == 200
+        environment = owner.post(base + '/environments', json={
+            'name': 'Recovery trial', 'mode': 'TRIAL'}).json()['id']
+        assert owner.put(base + f'/environments/{environment}/grants/{owner_id}',
+                         json={'actions': ['review']}).status_code == 200
+        job = owner.post(base + '/jobs', json={'name': 'P4 recovery'}).json()['id']
+        revision = owner.post(base + f'/jobs/{job}/revisions', json={'spec': SPEC},
+                              headers={'If-Match': '"0"'}).json()['id']
+        artifact = owner.post(base + '/artifacts', json={
+            'revision_id': revision, 'filename': 'requirements.txt',
+            'content': '合成 P4 Run 復原證據。'}).json()['id']
+        s2 = {'revision_id': revision, 'environment_id': environment, 'stage': 2,
+              'reviewer_id': owner_id,
+              'evidence': [{'artifact_id': artifact, 'kind': 'requirements'}]}
+        review_project = (platform, owner, owner_id, base, job, s2)
+        _, _, operator, _, _, _, _, _, route, approval = setup_run(
+            review_project, root, (platform, None, None))
+        response = operator.post(route, json=approval, headers={'If-Match': '"2"'})
+        assert response.status_code == 201, response.text
+        run = response.json()
+        response = operator.post(base + '/queue', json={
+            'job_id': job, 'revision_id': run['revision_id'],
+            'environment_id': run['environment_id'], 'kind': 'HOP',
+            'purpose': 'EXECUTE', 'run_id': run['id']})
+        assert response.status_code == 201, response.text
+        operator.close()
+        owner.close()
+        platform.close()
+
+with connect() as conn:
+    rows = conn.execute('''SELECT r.id,r.project_id,r.fingerprint,g.state,g.expires_at,
+        t.id task_id,t.status,t.connection_id
+        FROM execution_runs r JOIN execution_grants g ON g.run_id=r.id
+        JOIN queue_tasks t ON t.run_id=r.id''').fetchall()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row['state'] == 'ISSUED' and row['status'] == 'QUEUED'
+    execution_runs.eligible(conn, row['project_id'], row['id'])
+    print(json.dumps({
+        'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
+        'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
+        'task_id': str(row['task_id']), 'task_status': row['status'],
+        'connection_id': str(row['connection_id'])}, sort_keys=True))
