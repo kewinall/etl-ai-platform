@@ -3,6 +3,7 @@
 Uses the existing P0 trial roles only during the test. A local lab administrator
 creates and removes fresh P4-only tables; neither Hop nor verifier has DDL.
 """
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from uuid import uuid4
 
 from p4_verifier_probe import FLOOR_KIB, IMAGE, LAB, inspect, memory_kib
 
@@ -125,6 +127,67 @@ def run_worker(network, root, case, password, worker):
     return outcome
 
 
+def run_bound_worker(network, root, record, password, worker):
+    """Exercise the Run-bound receiver and fixed Hop invocation on CSV fixture."""
+    folder = root / 'csv-bound'
+    folder.mkdir(mode=0o755)
+    manifest = {key: value for key, value in record.items()
+                if key not in {'source_row_count', 'target_spec'}}
+    source = (root / 'csv' / 'source').read_bytes()
+    (folder / 'bound.hpl').write_bytes((root / 'csv' / 'bound.hpl').read_bytes())
+    (folder / 'source-01').write_bytes(source)
+    task_id = str(uuid4())
+    envelope = {'intent_id': str(uuid4()),
+                'run_id': manifest['run_id'], 'task_id': task_id, 'epoch': 1,
+                'external_result': 'UNKNOWN', 'manifest': manifest,
+                'source_files': [{'node_id': 'fixture-source',
+                                  'source_id': manifest['source_bindings'][0]['source_id'],
+                                  'name': 'source-01',
+                                  'sha256': hashlib.sha256(source).hexdigest(),
+                                  'bytes': len(source)}]}
+    (folder / 'bundle.json').write_text(json.dumps(envelope))
+    command_line = [
+        'docker', 'run', '--rm', '-i', '--pull=never', '--name', worker,
+        '--network', network, '--read-only', '--user', '10001:10001',
+        '--memory', '1g', '--memory-swap', '1g', '--cpus', '1', '--pids-limit', '128',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+        '--tmpfs', '/tmp:rw,nosuid,nodev,size=512m,uid=10001,gid=10001,mode=0700',
+        '-v', f'{folder}:/bundle:ro,z',
+        '-v', f'{ROOT / "scripts/run_p4_bound_staging.py"}:/runner.py:ro,z',
+        '-v', f'{ROOT / "scripts/p4_bound_bundle.py"}:/p4_bound_bundle.py:ro,z',
+        '--entrypoint', 'python3', IMAGE, '/runner.py',
+        '--run-id', manifest['run_id'], '--task-id', task_id, '--epoch', '1',
+        '--staging-manifest-digest', manifest['manifest_digest'],
+        '--bound-hpl-sha256', manifest['bound_hpl_sha256'],
+    ]
+    before = admin(f'SELECT COUNT(*) FROM etl_ai_p4_trial.{manifest["staging_table"]};')
+    wrong = command_line.copy()
+    wrong[wrong.index('--staging-manifest-digest') + 1] = '0' * 64
+    refused = subprocess.run(wrong, input=password + b'\n', capture_output=True,
+                             timeout=30, check=False)
+    if (refused.returncode == 0 or
+            admin(f'SELECT COUNT(*) FROM etl_ai_p4_trial.{manifest["staging_table"]};') != before):
+        raise RuntimeError('mismatched Run bundle was not fenced before Hop')
+    result = subprocess.run(command_line, input=password + b'\n',
+                            capture_output=True, timeout=180, check=False)
+    if result.returncode != 0:
+        raise RuntimeError('Run-bound isolated Hop staging failed; output withheld')
+    try:
+        outcome = json.loads(result.stdout.decode())
+    except (UnicodeError, ValueError) as error:
+        raise RuntimeError('Run-bound Hop staging result malformed') from error
+    if (outcome.get('status') != 'HOP_STAGING_COMPLETED'
+            or outcome.get('independent_verification') != 'PENDING'
+            or outcome.get('final_write') is not False
+            or outcome.get('staging_table') != manifest['staging_table']):
+        raise RuntimeError('Run-bound Hop staging result rejected')
+    return {'case': 'csv', 'status': 'PASS', 'hop_exit': 0,
+            'hop_source_rows': outcome['input_rows'][0],
+            'hop_output_rows': outcome['hop_output_rows'],
+            'rejected': False, 'staging_only': True, 'final_write': False,
+            'run_bound_receiver': True}
+
+
 def verify(network, case, table, password, worker):
     result = subprocess.run([
         'docker', 'run', '--rm', '-i', '--pull=never', '--name', worker,
@@ -217,7 +280,9 @@ def run():
                     created.append(table)
                     runner = credential('runner')
                     try:
-                        hop = run_worker(network, root, case, runner, worker)
+                        hop = (run_bound_worker(network, root, record, runner, worker)
+                               if case == 'csv' else
+                               run_worker(network, root, case, runner, worker))
                     finally:
                         runner = b''
                     if violation.is_set():
