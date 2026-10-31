@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 case = sys.argv[1]
-if case not in {'csv', 'xlsx', 'bad_type'}:
+if case not in {'csv', 'xlsx', 'bad_type', 'customer_csv', 'customer_xlsx'}:
     raise SystemExit('unsupported staging probe')
 folder = Path('/bundle') / case
 record = json.loads((folder / 'binding.json').read_text())
@@ -121,16 +121,24 @@ if case == 'csv':
     oracle = (count_where("c0001='1' AND c0004='123456789012345678901234567890123456.78'"
                           " AND c0013='10.3'") == 1
               and count_where("c0001='2' AND c0002 IS NULL AND c0004 IS NULL") == 1)
-else:
+elif case == 'xlsx':
     oracle = (count_where("c0001='2' AND c0007='' AND c0003='0.00'") == 1
               and count_where("c0001='4' AND c0007='北區'") == 1
               and count_where("c0001='3'") == 0)
+else:
+    oracle = (int(source_counts[0]) == 5 and int(output_counts[0]) == 2
+              and count_where("c0001='北區' AND c0002='1'") == 1
+              and count_where("c0001='南區' AND c0002='2'") == 1
+              and count_where("c0001='北區' AND c0002='2'") == 0)
 if not oracle:
     if case == 'csv':
         print(sql(f'SELECT c0001,c0002,c0004,c0013 FROM {schema}.{table} ORDER BY c0001;'),
               file=sys.stderr)
-    else:
+    elif case == 'xlsx':
         print(sql(f'SELECT c0001,c0003,c0007 FROM {schema}.{table} ORDER BY c0001;'),
+              file=sys.stderr)
+    else:
+        print(sql(f'SELECT c0001,c0002 FROM {schema}.{table} ORDER BY c0001;'),
               file=sys.stderr)
     raise SystemExit('staging value oracle failed')
 print(json.dumps({'case': case, 'status': 'PASS',
