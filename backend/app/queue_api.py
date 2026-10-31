@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 
-from app import execution_runs, queue, service
+from app import execution_runs, p4_reconciliation, queue, service
 from app.access import Actor, authorize, authorize_environment, current_actor
 from app.contracts import DomainError
 from app.db import connect
@@ -25,6 +25,10 @@ class QueueInput(BaseModel):
 
 class ReconcileInput(BaseModel):
     reason: str = Field(min_length=10,max_length=2000)
+
+
+class P4ReconciliationRequestInput(BaseModel):
+    reason: str = Field(min_length=10, max_length=2000, pattern=r'\S')
 
 
 @router.get('')
@@ -71,3 +75,25 @@ def reconcile(project_id: UUID, task_id: UUID, data: ReconcileInput, actor: Iden
     return service.control_command(actor,key,{'operation':'reconcile_test','project_id':str(project_id),'task_id':str(task_id),**data.model_dump()},
         check,
         lambda c: queue.reconcile_test(c,actor,project_id,task_id,data.reason))
+
+
+@router.get('/{task_id}/reconciliation-p4')
+def p4_reconciliation_detail(project_id: UUID, task_id: UUID, actor: Identity):
+    with connect() as conn:
+        return p4_reconciliation.detail(conn, actor, project_id, task_id)
+
+
+@router.post('/{task_id}/reconciliation-p4', status_code=201)
+def request_p4_reconciliation(project_id: UUID, task_id: UUID,
+                              data: P4ReconciliationRequestInput,
+                              actor: Identity, key: Key=None):
+    context = {}
+
+    def check(conn):
+        context['task'] = p4_reconciliation.access_request(
+            conn, actor, project_id, task_id)
+
+    return service.control_command(actor, key, {
+        'operation': 'request_p4_reconciliation', 'project_id': str(project_id),
+        'task_id': str(task_id), 'reason': data.reason}, check,
+        lambda c: p4_reconciliation.request(c, actor, context['task'], data.reason))

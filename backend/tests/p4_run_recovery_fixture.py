@@ -195,6 +195,15 @@ if mode in {'seed', 'serve', 'serve-controller'}:
                     'automatic_replay': False,
                 })
             assert final['status'] == 'FINAL_VERIFIED'
+            with connect() as conn:
+                conn.execute("UPDATE queue_tasks SET heartbeat_at=now()-interval '61 seconds' "
+                             'WHERE id=%s', (claimed['id'],))
+            requested = operator.post(
+                base + f'/queue/{claimed["id"]}/reconciliation-p4',
+                json={'reason': '備份還原用合成人工核對請求。'},
+                headers={'Idempotency-Key': 'p4-restore-reconciliation'})
+            assert requested.status_code == 201, requested.text
+            assert requested.json()['status'] == 'AWAITING_EXTERNAL_PROOF'
             operator.close()
             owner.close()
             platform.close()
@@ -212,8 +221,7 @@ with connect() as conn:
         JOIN execution_staging_attempts s ON s.intent_id=w.id AND s.run_id=r.id''').fetchall()
     assert len(rows) == 1
     row = rows[0]
-    assert row['state'] == 'CONSUMED' and row['status'] == (
-        'UNKNOWN' if mode == 'serve-controller' else 'RUNNING')
+    assert row['state'] == 'CONSUMED' and row['status'] == 'UNKNOWN'
     assert row['consumed_at'] and row['epoch'] == 1
     assert row['run_fingerprint'] == row['fingerprint']
     assert row['snapshot']['scope']['table'] == 'copied'
@@ -243,6 +251,16 @@ with connect() as conn:
     assert final_verification['evidence_digest'] == digest(final_verification['evidence'])
     assert final_verification['verdict'] == 'PASS'
     assert final_verification['external_result'] == 'UNKNOWN'
+    request = conn.execute('''SELECT id,run_id,task_id,epoch,worker_id
+        FROM execution_reconciliation_requests WHERE task_id=%s''',
+        (row['task_id'],)).fetchone()
+    if mode == 'serve-controller':
+        assert request is None
+    else:
+        assert request and request['run_id'] == row['id']
+        assert request['task_id'] == row['task_id']
+        assert request['epoch'] == row['epoch']
+        assert request['worker_id'] == row['worker_id']
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
@@ -259,5 +277,6 @@ with connect() as conn:
         'publication_attempt_digest': (publication_attempt['contract_digest']
                                        if publication_attempt else None),
         'final_evidence_digest': final_verification['evidence_digest'],
+        'reconciliation_request_id': str(request['id']) if request else None,
         **(t09 or {})},
         sort_keys=True))

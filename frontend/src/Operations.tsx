@@ -5,7 +5,7 @@ import { Empty, ErrorBox, Field, useAction, useCommand } from './ui'
 
 type Task = { id: string; job_id: string; kind: string; status: string; sequence: number; purpose: string; environment_id: string; run_id?: string }
 type Notice = { id: string; kind: string; created_at: string; read_at: string | null; payload: Record<string, unknown> }
-const noticeNames: Record<string, string> = { connection_registered: '環境連線引用已登記', connection_revoked: '環境連線引用已撤銷', run_grant_issued: '一次試用執行授權已建立', run_grant_revoked: '一次試用執行授權已撤銷', project_created: '專案已建立', job_created: '作業已建立', revision_saved: '修訂已保存', draft_saved: '個人草稿已保存', artifact_created: '固定證據已保存', review_submitted: '修訂已送審', review_approved: '修訂已核准', review_returned: '審核已退回', review_reassigned: '審核人已改派', approvals_invalidated: '原核准已失效', todo_due_changed: '待辦期限已變更', todo_overdue: '待辦已逾期', queue_enqueued: '工作已加入佇列', queue_started: '工作已開始', queue_unknown: '工作失聯，等待核對', queue_test_completed: '受控測試已完成', queue_test_reconciled: '失聯測試已核對結束', queue_cancelled: '排隊工作已取消', ai_proposal_requested: 'AI 候選分析已排隊', ai_proposal_created: 'AI 候選建議已保存', ai_proposal_failed: 'AI 候選分析失敗', ai_proposal_paused: 'AI 等待登入或配額恢復', ai_proposal_cancelled: 'AI 候選分析已取消', ai_proposal_retry_requested: 'AI 人工重試已排隊', membership_changed: '專案成員權限已變更', environment_created: '環境已建立', environment_grant_changed: '環境權限已變更' }
+const noticeNames: Record<string, string> = { connection_registered: '環境連線引用已登記', connection_revoked: '環境連線引用已撤銷', run_grant_issued: '一次試用執行授權已建立', run_grant_revoked: '一次試用執行授權已撤銷', p4_reconciliation_requested: '試用工作已申請人工核對', project_created: '專案已建立', job_created: '作業已建立', revision_saved: '修訂已保存', draft_saved: '個人草稿已保存', artifact_created: '固定證據已保存', review_submitted: '修訂已送審', review_approved: '修訂已核准', review_returned: '審核已退回', review_reassigned: '審核人已改派', approvals_invalidated: '原核准已失效', todo_due_changed: '待辦期限已變更', todo_overdue: '待辦已逾期', queue_enqueued: '工作已加入佇列', queue_started: '工作已開始', queue_unknown: '工作失聯，等待核對', queue_test_completed: '受控測試已完成', queue_test_reconciled: '失聯測試已核對結束', queue_cancelled: '排隊工作已取消', ai_proposal_requested: 'AI 候選分析已排隊', ai_proposal_created: 'AI 候選建議已保存', ai_proposal_failed: 'AI 候選分析失敗', ai_proposal_paused: 'AI 等待登入或配額恢復', ai_proposal_cancelled: 'AI 候選分析已取消', ai_proposal_retry_requested: 'AI 人工重試已排隊', membership_changed: '專案成員權限已變更', environment_created: '環境已建立', environment_grant_changed: '環境權限已變更' }
 const labels: Record<string, string> = { QUEUED: '排隊中', RUNNING: '執行中', UNKNOWN: '失聯待核對', SUCCEEDED: '受控測試完成', FAILED: '已結束（失敗）', PAUSED_AUTH_OR_QUOTA: '等待登入或配額恢復', CANCELLED: '已取消' }
 
 export function Operations({ base, context, environment, user, active }: { base: string; context: Context; environment: Environment | undefined; user: User; active: boolean }) {
@@ -18,6 +18,7 @@ export function Operations({ base, context, environment, user, active }: { base:
   const [reason, setReason] = useState('')
   const a = useAction(); const send = useCommand()
   const executable = context.roles.includes('operator') && context.grants.some(g => g.user_id === user.id && g.environment_id === environment?.id && g.actions.includes('execute'))
+  const canReconcileP4 = executable && context.roles.some(role => ['data_reader', 'source_owner'].includes(role))
   async function refresh() {
     const [queue, jobs] = await Promise.all([api<{ items: Task[]; paused: boolean; capabilities: RunCapabilities }>(base + '/queue'), api<Job[]>(base + '/jobs')])
     setTasks(queue.items); setPaused(queue.paused); setCapabilities(queue.capabilities); setJobs(jobs)
@@ -32,8 +33,31 @@ export function Operations({ base, context, environment, user, active }: { base:
     {tasks.filter(t => !environment || t.environment_id === environment.id).map(t => <article className="panel" key={t.id}><h2>{jobs.find(j => j.id === t.job_id)?.name ?? '作業'}</h2><div className="meta"><span className="badge">{t.purpose === 'AI_PROPOSAL' && t.status === 'SUCCEEDED' ? '候選提案已保存' : labels[t.status]}</span><span>{t.kind} 配額</span><span>順序 {t.sequence}</span><span>{t.purpose === 'AI_PROPOSAL' ? 'AI 候選，未核准或執行' : t.purpose === 'P4_EXECUTION' ? '試用 Run 已綁定；寫入能力仍由後端檢查' : '合成測試，無外部寫入'}</span></div>
       {t.status === 'UNKNOWN' && <p className="notice error">工作已失聯，配額仍保留。不會自動重新執行。{t.purpose === 'AI_PROPOSAL' ? '請由管理員核對模型程序與候選結果。' : t.purpose === 'P4_EXECUTION' ? '請核對外部寫入及 worker 狀態，不能以合成測試程序結案。' : ''}</p>}
       {t.status === 'UNKNOWN' && t.purpose === 'CONTROLLED_TEST' && executable && <form onSubmit={e => { e.preventDefault(); void a.run(async () => { await send(base + '/queue/' + t.id + '/reconcile-test', 'POST', { reason }); await refresh() }) }}><Field label="合成測試核對理由（至少 10 字）"><textarea required minLength={10} value={reason} onChange={e => setReason(e.target.value)}/></Field><p className="fine muted">後端將檢查受控結果表並封鎖舊 worker，結束此測試；不重新派送。</p><button disabled={a.busy}>核對並結束此合成測試</button></form>}
+      {t.status === 'UNKNOWN' && t.purpose === 'P4_EXECUTION' && canReconcileP4 &&
+        <P4ReconciliationRequest base={base} taskId={t.id} active={active}/>}
     </article>)}{!tasks.length && <Empty>目前沒有排隊工作。</Empty>}
   </>
+}
+
+type P4Request = { requested: boolean; status?: string; reason?: string; created_at?: string; task_status: string }
+
+function P4ReconciliationRequest({ base, taskId, active }: { base: string; taskId: string; active: boolean }) {
+  const [record, setRecord] = useState<P4Request | null>(null)
+  const [reason, setReason] = useState('')
+  const a = useAction(); const send = useCommand()
+  const path = base + '/queue/' + taskId + '/reconciliation-p4'
+  async function refresh() { setRecord(await api<P4Request>(path)) }
+  useEffect(() => { setRecord(null); if (active) void a.run(refresh) }, [path, active])
+  return <section className="stack"><ErrorBox error={a.error}/>
+    {record === null ? <p role="status">載入人工核對狀態…</p> : record.requested ?
+      <p className="notice" role="status">人工核對已申請，等待獨立外部證據。工作仍保留失聯狀態與 HOP 配額，不會重新執行。{record.created_at && '申請時間：' + new Date(record.created_at).toLocaleString()}</p> :
+      <form onSubmit={event => { event.preventDefault(); void a.run(async () => {
+        await send(path, 'POST', { reason }); await refresh(); setReason('')
+      }) }}><Field label="人工核對原因（至少 10 字）"><textarea required minLength={10} maxLength={2000}
+        value={reason} onChange={event => setReason(event.target.value)}/></Field>
+        <p className="fine muted">提交後仍須獨立核對 Vertica 與舊 worker；此操作不會結案、釋放配額或重新執行。</p>
+        <button disabled={a.busy || reason.trim().length < 10}>申請人工核對</button></form>}
+  </section>
 }
 
 export function Notifications({ base, active }: { base: string; active: boolean }) {
