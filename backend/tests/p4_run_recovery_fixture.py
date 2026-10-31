@@ -1,4 +1,4 @@
-"""Seed and independently verify one consumed P4 grant and write intent."""
+"""Seed and independently verify a consumed grant and physical publication scope."""
 import json
 import os
 import secrets
@@ -83,19 +83,24 @@ if mode == 'seed':
 with connect() as conn:
     rows = conn.execute('''SELECT r.id,r.project_id,r.fingerprint,g.state,g.expires_at,
         g.consumed_at,t.id task_id,t.status,t.connection_id,
-        w.id intent_id,w.epoch,w.worker_id,w.run_fingerprint
+        w.id intent_id,w.epoch,w.worker_id,w.run_fingerprint,
+        p.scope_digest,p.snapshot_digest,p.snapshot
         FROM execution_runs r JOIN execution_grants g ON g.run_id=r.id
         JOIN queue_tasks t ON t.run_id=r.id
-        JOIN execution_write_intents w ON w.run_id=r.id AND w.task_id=t.id''').fetchall()
+        JOIN execution_write_intents w ON w.run_id=r.id AND w.task_id=t.id
+        JOIN execution_publication_plans p ON p.intent_id=w.id AND p.run_id=r.id''').fetchall()
     assert len(rows) == 1
     row = rows[0]
     assert row['state'] == 'CONSUMED' and row['status'] == 'RUNNING'
     assert row['consumed_at'] and row['epoch'] == 1
     assert row['run_fingerprint'] == row['fingerprint']
+    assert row['snapshot']['scope']['table'] == 'copied'
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
         'task_id': str(row['task_id']), 'task_status': row['status'],
         'intent_id': str(row['intent_id']), 'worker_id': str(row['worker_id']),
         'epoch': row['epoch'], 'consumed_at': row['consumed_at'].isoformat(),
-        'connection_id': str(row['connection_id'])}, sort_keys=True))
+        'connection_id': str(row['connection_id']),
+        'scope_digest': row['scope_digest'],
+        'publication_plan_digest': row['snapshot_digest']}, sort_keys=True))

@@ -55,6 +55,15 @@ def test_write_intent_consumes_once_and_remains_unknown(review_project, tmp_path
                            (run['id'],)).fetchone()
         assert str(row['id']) == result['intent_id'] and row['worker_id'] == claimed['worker_id']
         assert row['run_fingerprint'] == run['fingerprint']
+        plan = conn.execute('SELECT * FROM execution_publication_plans WHERE run_id=%s',
+                            (run['id'],)).fetchone()
+        assert plan['intent_id'] == row['id']
+        assert plan['scope_digest'] == result['scope_digest']
+        assert plan['snapshot_digest'] == result['publication_plan_digest']
+        assert plan['snapshot']['scope'] == {
+            'engine':'VERTICA','host':'vertica-lab','port':5433,
+            'database':'AIServer','schema':'synthetic','table':'copied',
+            'business_date':'2026-10-29','batch_code':'B01'}
         assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',
                             (claimed['id'],)).fetchone()['status'] == 'RUNNING'
         assert conn.execute("SELECT count(*) n FROM audit_events WHERE kind='p4_write_intent_created'").fetchone()['n'] == 1
@@ -65,6 +74,9 @@ def test_write_intent_consumes_once_and_remains_unknown(review_project, tmp_path
     with pytest.raises(psycopg.errors.CheckViolation), connect() as conn:
         conn.execute('DELETE FROM execution_write_intents WHERE run_id=%s',
                      (run['id'],))
+    with pytest.raises(psycopg.errors.CheckViolation), connect() as conn:
+        conn.execute('UPDATE execution_publication_plans SET scope_digest=%s WHERE run_id=%s',
+                     ('0'*64,run['id']))
 
 
 def test_write_intent_fences_lease_pause_and_revocation(review_project, tmp_path,
@@ -99,6 +111,7 @@ def test_write_intent_fences_lease_pause_and_revocation(review_project, tmp_path
     assert denied.value.code == 'RUN_GRANT_UNAVAILABLE'
     with connect() as conn:
         assert conn.execute('SELECT count(*) n FROM execution_write_intents').fetchone()['n'] == 0
+        assert conn.execute('SELECT count(*) n FROM execution_publication_plans').fetchone()['n'] == 0
 
 
 def test_write_intent_rolls_back_on_audit_failure(review_project, tmp_path,

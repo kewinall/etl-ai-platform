@@ -98,4 +98,4 @@ p4_recovery_after=$(docker run --rm --network "$run_id" --memory 768m --user 100
     -e ETL_AI_ARTIFACT_ROOT=/tmp/artifacts "$gate_test" python tests/p4_run_recovery_fixture.py verify)
 test -n "$p4_recovery_before"
 test "$p4_recovery_before" = "$p4_recovery_after"
-printf '%s\n' 'Nonempty P4 Run, consumed grant, task and write intent independently restored PASS'
+printf '%s\n' 'Nonempty P4 Run, consumed grant, task, write intent and publication scope independently restored PASS'
