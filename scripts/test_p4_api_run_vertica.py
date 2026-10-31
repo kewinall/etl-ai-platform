@@ -3,6 +3,7 @@
 Uses isolated PostgreSQL, the stopped P0 lab at temporary 6 GiB, and only
 the authorized trial runner/verifier credentials. Live dispatch stays paused.
 """
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from p4_verifier_probe import FLOOR_KIB, IMAGE, LAB, inspect, memory_kib
 from test_p4_staging_vertica import admin, command, credential, p0_final_counts
 
 ROOT = Path(__file__).resolve().parents[1]
+RUN_VERIFIER_SHA256 = '69830e5a05a44ca8e9946d6ff7fa138d1103c684d6ab0b94aecbc124e86312ca'
 
 
 def line(process, timeout):
@@ -74,6 +76,9 @@ def run_hop(network, folder, scope, worker):
 
 
 def verify(network, table, worker):
+    if hashlib.sha256((ROOT / 'scripts/P4RunVerifier.java').read_bytes()).hexdigest() != (
+            RUN_VERIFIER_SHA256):
+        raise RuntimeError('fixed P4 Run verifier source changed')
     args = ['docker', 'run', '--rm', '-i', '--pull=never', '--name', worker,
             '--network', network, '--read-only', '--user', '10001:10001',
             '--memory', '512m', '--memory-swap', '512m', '--cpus', '1',
@@ -206,6 +211,7 @@ def run():
                 '-e', 'ETL_AI_P4_WORKER_ENABLED=enabled',
                 '-e', 'ETL_AI_P4_WRITE_INTENT=enabled',
                 '-e', 'ETL_AI_P4_STAGING_PREPARE=enabled',
+                '-e', 'ETL_AI_P4_STAGE_RECEIPT=enabled',
                 test_image, 'python', 'tests/p4_run_recovery_fixture.py',
                 'serve-controller'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -267,7 +273,7 @@ def run():
                     time.sleep(11)  # prove the controller heartbeat before the final Hop gate
                     pulse()
 
-                def stage(scope, _envelope, _members, pulse):
+                def stage(scope, envelope, _members, pulse):
                     pulse()
                     hop = run_hop(vnet, root / 'worker-bundle', scope, worker)
                     pulse()
@@ -279,9 +285,25 @@ def run():
                             p0_final_counts() != baseline):
                         raise RuntimeError('verifier rows or P0 final baseline changed')
                     observed.update(checked)
+                    evidence = {
+                        'profile': 'P4_RUN_SYNTHETIC_V1',
+                        'run_id': scope['run_id'], 'task_id': scope['task_id'],
+                        'epoch': scope['epoch'], 'intent_id': envelope['intent_id'],
+                        'staging_manifest_digest': scope['staging_manifest_digest'],
+                        'bound_hpl_sha256': scope['bound_hpl_sha256'],
+                        'staging_table': table,
+                        'hop_output_rows': hop['hop_output_rows'],
+                        'verifier_rows': checked['staging_rows'],
+                        'value_oracle': checked['value_oracle'],
+                        'read_only': True, 'final_write': False,
+                        'verifier_role': 'etl_ai_p0_verifier',
+                        'verifier_image_sha256': IMAGE.removeprefix('sha256:'),
+                        'verifier_program_sha256': RUN_VERIFIER_SHA256,
+                    }
                     return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
                             'epoch': scope['epoch'], 'final_write': False,
-                            'independent_verification': checked['value_oracle']}
+                            'independent_verification': checked['value_oracle'],
+                            'evidence': evidence}
 
                 result = host_controller.run_one(bridge, gate, provision, stage)
                 if (not result['claimed'] or result['run_id'] != ready['run_id'] or
@@ -293,7 +315,8 @@ def run():
                 recovery = line(fixture_process, 20)
                 if (recovery.get('grant_state') != 'CONSUMED' or
                         recovery.get('run_id') != ready['run_id'] or
-                        recovery.get('task_id') != ready['task_id']):
+                        recovery.get('task_id') != ready['task_id'] or
+                        recovery.get('verification_digest') != result['evidence_digest']):
                     raise RuntimeError('API Run persistent intent/attempt readback failed')
                 fixture_process.wait(timeout=30)
                 if fixture_process.returncode != 0:

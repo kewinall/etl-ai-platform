@@ -5,6 +5,7 @@ keeps the lease only in host memory, pulses it while a bounded staging action
 runs, and requires a fresh host gate on both sides of grant consumption. It is
 not an automatic queue poller or a final-table publisher.
 """
+import hashlib
 import json
 import re
 import subprocess
@@ -48,7 +49,7 @@ class DockerBridge:
     def _command_prefix(self):
         return ['docker', 'exec', '-i', self.container]
 
-    def _call(self, action, claim=None):
+    def _call(self, action, claim=None, evidence=None):
         command = self._command_prefix() + ['python', '-m',
                                             'app.p4_worker_bridge', action]
         lease = None
@@ -57,6 +58,14 @@ class DockerBridge:
                             '--worker-id', _uuid(claim['worker_id']),
                             '--epoch', str(claim['epoch'])])
             lease = (claim['lease_token'] + '\n').encode()
+        if evidence is not None:
+            if action != 'verify' or claim is None or not isinstance(evidence, dict):
+                raise RuntimeError('P4 verifier command invalid')
+            encoded = json.dumps(evidence, sort_keys=True, separators=(',', ':'),
+                                 ensure_ascii=False, allow_nan=False).encode()
+            if len(encoded) > 4094 or b'\n' in encoded:
+                raise RuntimeError('P4 verifier evidence oversized')
+            lease += encoded + b'\n'
         try:
             result = subprocess.run(command, input=lease, capture_output=True,
                                     timeout=30, check=False)
@@ -84,6 +93,9 @@ class DockerBridge:
 
     def prepare(self, claim):
         return self._call('prepare', claim)
+
+    def record(self, claim, evidence):
+        return self._call('verify', claim, evidence)
 
 
 class HostGate:
@@ -210,11 +222,27 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval
         if (result.get('run_id') != scope['run_id'] or
                 result.get('task_id') != scope['task_id'] or
                 result.get('epoch') != scope['epoch'] or
-                result.get('final_write') is not False):
+                result.get('final_write') is not False or
+                result.get('independent_verification') != 'PASS' or
+                not isinstance(result.get('evidence'), dict)):
             raise RuntimeError('P4 staging result scope mismatch')
+        pulse.check()
+        receipt = bridge.record(claimed, result['evidence'])
+        expected_digest = hashlib.sha256(json.dumps(
+            result['evidence'], sort_keys=True, separators=(',', ':'),
+            ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+        if (receipt.get('status') != 'STAGING_VERIFIED' or
+                receipt.get('run_id') != scope['run_id'] or
+                receipt.get('task_id') != scope['task_id'] or
+                receipt.get('epoch') != scope['epoch'] or
+                receipt.get('evidence_digest') != expected_digest or
+                receipt.get('external_result') != 'UNKNOWN' or
+                receipt.get('final_write') is not False):
+            raise RuntimeError('P4 verification receipt mismatch')
     pulse.check()
     return {'claimed': True, 'run_id': scope['run_id'],
             'staging_attempt': 'COMPLETED',
             'external_result': 'UNKNOWN',
-            'independent_verification': result.get('independent_verification'),
+            'independent_verification': 'PASS',
+            'evidence_digest': receipt['evidence_digest'],
             'automatic_replay': False, 'heartbeat_count': pulse.count}

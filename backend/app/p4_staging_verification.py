@@ -1,0 +1,135 @@
+"""Record one scoped read-only staging observation; final result stays UNKNOWN."""
+import os
+import re
+import secrets
+from uuid import UUID
+
+from psycopg.errors import UniqueViolation
+from psycopg.types.json import Jsonb
+
+from app.contracts import DomainError, digest
+from app.db import connect
+from app.events import emit
+from app.identity import token_digest
+
+PROFILE = 'P4_RUN_SYNTHETIC_V1'
+IMAGE_SHA256 = '4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4'
+PROGRAM_SHA256 = '69830e5a05a44ca8e9946d6ff7fa138d1103c684d6ab0b94aecbc124e86312ca'
+FIELDS = frozenset({
+    'profile', 'run_id', 'task_id', 'epoch', 'intent_id',
+    'staging_manifest_digest', 'bound_hpl_sha256', 'staging_table',
+    'hop_output_rows', 'verifier_rows', 'value_oracle', 'read_only',
+    'final_write', 'verifier_role', 'verifier_image_sha256',
+    'verifier_program_sha256',
+})
+
+
+def _reject(code, message):
+    raise DomainError(409, code, message)
+
+
+def validate(evidence, task_id, epoch):
+    """Accept only the fixed P0 synthetic oracle's bounded, secret-free facts."""
+    if not isinstance(evidence, dict) or set(evidence) != FIELDS:
+        _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對證據格式不正確。')
+    if (evidence['profile'] != PROFILE or
+            evidence['verifier_image_sha256'] != IMAGE_SHA256 or
+            evidence['verifier_program_sha256'] != PROGRAM_SHA256 or
+            evidence['verifier_role'] != 'etl_ai_p0_verifier' or
+            evidence['value_oracle'] != 'PASS' or
+            evidence['read_only'] is not True or
+            evidence['final_write'] is not False or
+            evidence['task_id'] != str(task_id) or
+            type(evidence['epoch']) is not int or evidence['epoch'] != epoch or
+            type(evidence['hop_output_rows']) is not int or
+            type(evidence['verifier_rows']) is not int or
+            evidence['hop_output_rows'] < 0 or
+            evidence['hop_output_rows'] != evidence['verifier_rows']):
+        _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對證據與工作不一致。')
+    for key in ('run_id', 'intent_id'):
+        try:
+            if str(UUID(evidence[key])) != evidence[key]:
+                raise ValueError('noncanonical UUID')
+        except (TypeError, AttributeError, ValueError):
+            _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對識別不正確。')
+    for key in ('staging_manifest_digest', 'bound_hpl_sha256'):
+        if not isinstance(evidence[key], str) or not re.fullmatch(r'[0-9a-f]{64}', evidence[key]):
+            _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對摘要不正確。')
+    if (not isinstance(evidence['staging_table'], str) or
+            evidence['staging_table'] != 'stg_' + UUID(evidence['run_id']).hex):
+        _reject('P4_VERIFIER_EVIDENCE_INVALID', 'staging 目的地不一致。')
+    return evidence
+
+
+def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
+           evidence: dict):
+    if os.environ.get('ETL_AI_P4_STAGE_RECEIPT') != 'enabled':
+        _reject('CAPABILITY_NOT_READY', 'P4 獨立核對收據尚未開放。')
+    if (not isinstance(task_id, UUID) or not isinstance(worker_id, UUID)
+            or type(epoch) is not int or epoch < 1 or not isinstance(lease_token, str)
+            or not 32 <= len(lease_token) <= 256):
+        _reject('WORKER_FENCED', '工作租約無效。')
+    evidence = validate(evidence, task_id, epoch)
+    with connect() as conn:
+        control = conn.execute('SELECT paused FROM queue_control WHERE singleton FOR SHARE').fetchone()
+        if not control or control['paused']:
+            _reject('EXECUTION_PAUSED', '平台目前暫停執行。')
+        task = conn.execute('''SELECT *,heartbeat_at>now()-interval '20 seconds' fresh
+            FROM queue_tasks WHERE id=%s FOR UPDATE''', (task_id,)).fetchone()
+        if (not task or task['status'] != 'RUNNING' or task['kind'] != 'HOP'
+                or task['purpose'] != 'P4_EXECUTION' or task['worker_id'] != worker_id
+                or task['epoch'] != epoch or not task['fresh'] or not task['lease_digest']
+                or not secrets.compare_digest(task['lease_digest'], token_digest(lease_token))):
+            _reject('WORKER_FENCED', '工作已失聯或租約不符。')
+        row = conn.execute('''SELECT w.id intent_id,w.run_id,w.task_id,w.epoch,w.worker_id,
+                w.project_id,a.staging_manifest,a.staging_manifest_digest,a.bound_hpl_sha256,
+                g.state grant_state
+            FROM execution_write_intents w
+            JOIN execution_staging_attempts a ON a.intent_id=w.id
+                AND a.project_id=w.project_id AND a.run_id=w.run_id
+            JOIN execution_grants g ON g.run_id=w.run_id
+            WHERE w.project_id=%s AND w.task_id=%s AND w.epoch=%s AND w.worker_id=%s
+            FOR SHARE OF w,a,g''',
+            (task['project_id'], task_id, epoch, worker_id)).fetchone()
+        if (not row or row['run_id'] != task['run_id'] or row['grant_state'] != 'CONSUMED'
+                or row['intent_id'] != UUID(evidence['intent_id'])
+                or row['run_id'] != UUID(evidence['run_id'])
+                or row['staging_manifest_digest'] != evidence['staging_manifest_digest']
+                or row['bound_hpl_sha256'] != evidence['bound_hpl_sha256']):
+            _reject('P4_VERIFIER_SCOPE_CHANGED', '獨立核對與原 Run 嘗試不一致。')
+        manifest = row['staging_manifest']
+        if (manifest.get('manifest_digest') != row['staging_manifest_digest'] or
+                digest({key: value for key, value in manifest.items()
+                        if key != 'manifest_digest'}) != row['staging_manifest_digest'] or
+                manifest.get('bound_hpl_sha256') != row['bound_hpl_sha256'] or
+                manifest.get('staging_table') != evidence['staging_table'] or
+                manifest.get('staging_only') is not True or
+                manifest.get('final_write_authorized') is not False):
+            _reject('P4_VERIFIER_SCOPE_CHANGED', 'staging 綁定內容已改變。')
+        if conn.execute('SELECT 1 FROM execution_staging_verifications WHERE intent_id=%s',
+                        (row['intent_id'],)).fetchone():
+            _reject('P4_VERIFICATION_ALREADY_RECORDED', '本次獨立核對已記錄。')
+        fingerprint = digest(evidence)
+        try:
+            conn.execute('''INSERT INTO execution_staging_verifications
+                (intent_id,project_id,run_id,task_id,epoch,worker_id,
+                 staging_manifest_digest,bound_hpl_sha256,verifier_profile,
+                 verifier_image_sha256,verifier_program_sha256,hop_output_rows,
+                 verifier_rows,verdict,evidence,evidence_digest)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PASS',%s,%s)''',
+                (row['intent_id'], task['project_id'], row['run_id'], task_id,
+                 epoch, worker_id, row['staging_manifest_digest'],
+                 row['bound_hpl_sha256'], PROFILE, IMAGE_SHA256, PROGRAM_SHA256,
+                 evidence['hop_output_rows'], evidence['verifier_rows'],
+                 Jsonb(evidence), fingerprint))
+        except UniqueViolation:
+            _reject('P4_VERIFICATION_ALREADY_RECORDED', '本次獨立核對已記錄。')
+        emit(conn, task['created_by'], task['project_id'], 'p4_staging_verified',
+             row['intent_id'], {'run_id': str(row['run_id']), 'task_id': str(task_id),
+                                'epoch': epoch, 'evidence_digest': fingerprint,
+                                'external_result': 'UNKNOWN'},
+             recipients=[task['created_by']])
+        return {'status': 'STAGING_VERIFIED', 'run_id': str(row['run_id']),
+                'task_id': str(task_id), 'epoch': epoch,
+                'evidence_digest': fingerprint, 'external_result': 'UNKNOWN',
+                'final_write': False}

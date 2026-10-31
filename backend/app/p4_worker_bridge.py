@@ -13,7 +13,7 @@ from hashlib import sha256
 from io import BytesIO
 from uuid import UUID, uuid4
 
-from app import p4_staging_attempt, p4_write_intent, queue
+from app import p4_staging_attempt, p4_staging_verification, p4_write_intent, queue
 from app.contracts import DomainError, canonical, digest
 
 
@@ -72,7 +72,7 @@ def bundle_members(prepared):
 
 def main():
     parser = argparse.ArgumentParser(description='Internal P4 one-shot worker bridge')
-    parser.add_argument('action', choices=('claim', 'heartbeat', 'begin', 'prepare'))
+    parser.add_argument('action', choices=('claim', 'heartbeat', 'begin', 'prepare', 'verify'))
     parser.add_argument('--task-id', type=UUID)
     parser.add_argument('--worker-id', type=UUID)
     parser.add_argument('--epoch', type=int)
@@ -96,6 +96,13 @@ def main():
     elif args.action == 'begin':
         print(json.dumps(p4_write_intent.begin_write(
             args.task_id, args.worker_id, args.epoch, lease)))
+    elif args.action == 'verify':
+        raw = sys.stdin.readline(4097)
+        if not raw.endswith('\n') or len(raw) > 4096 or sys.stdin.read(1):
+            raise DomainError(422, 'P4_VERIFIER_EVIDENCE_INVALID',
+                              '獨立核對證據格式不正確。')
+        print(json.dumps(p4_staging_verification.record(
+            args.task_id, args.worker_id, args.epoch, lease, json.loads(raw))))
     else:
         prepared = p4_staging_attempt.prepare_once(
             args.task_id, args.worker_id, args.epoch, lease)

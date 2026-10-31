@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import psycopg
-from app import p4_staging_attempt, p4_write_intent, queue
+from app import p4_staging_attempt, p4_staging_verification, p4_write_intent, queue
 from app.db import connect
 from app.identity import bootstrap_token
 from app.migrate import migrate
@@ -92,6 +92,27 @@ if mode in {'seed', 'serve', 'serve-controller'}:
             bundle = p4_staging_attempt.prepare_once(claimed['id'], claimed['worker_id'],
                                                      claimed['epoch'], claimed['lease_token'])
             assert bundle['intent_id'] == intent['intent_id']
+            # This isolated backup fixture seeds a synthetic receipt to prove
+            # nonempty persistence; real Vertica verification is exercised by
+            # scripts/test_p4_api_run_vertica.py instead.
+            os.environ['ETL_AI_P4_STAGE_RECEIPT'] = 'enabled'
+            facts = {
+                'profile': p4_staging_verification.PROFILE,
+                'run_id': run['id'], 'task_id': str(claimed['id']),
+                'epoch': claimed['epoch'], 'intent_id': intent['intent_id'],
+                'staging_manifest_digest': bundle['manifest']['manifest_digest'],
+                'bound_hpl_sha256': bundle['manifest']['bound_hpl_sha256'],
+                'staging_table': bundle['manifest']['staging_table'],
+                'hop_output_rows': 1, 'verifier_rows': 1,
+                'value_oracle': 'PASS', 'read_only': True,
+                'final_write': False, 'verifier_role': 'etl_ai_p0_verifier',
+                'verifier_image_sha256': p4_staging_verification.IMAGE_SHA256,
+                'verifier_program_sha256': p4_staging_verification.PROGRAM_SHA256,
+            }
+            receipt = p4_staging_verification.record(
+                claimed['id'], claimed['worker_id'], claimed['epoch'],
+                claimed['lease_token'], facts)
+            assert receipt['status'] == 'STAGING_VERIFIED'
             operator.close()
             owner.close()
             platform.close()
@@ -115,6 +136,10 @@ with connect() as conn:
     assert row['snapshot']['scope']['table'] == 'copied'
     assert row['staging_manifest']['bound_hpl_sha256'] == row['bound_hpl_sha256']
     assert row['staging_manifest']['manifest_digest'] == row['staging_manifest_digest']
+    verification = conn.execute('''SELECT evidence_digest,verdict
+        FROM execution_staging_verifications WHERE intent_id=%s''',
+        (row['intent_id'],)).fetchone()
+    assert verification and verification['verdict'] == 'PASS'
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
@@ -125,4 +150,6 @@ with connect() as conn:
         'scope_digest': row['scope_digest'],
         'publication_plan_digest': row['snapshot_digest'],
         'staging_manifest_digest': row['staging_manifest_digest'],
-        'bound_hpl_sha256': row['bound_hpl_sha256']}, sort_keys=True))
+        'bound_hpl_sha256': row['bound_hpl_sha256'],
+        'verification_digest': verification['evidence_digest'] if verification else None},
+        sort_keys=True))

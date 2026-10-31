@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import sys
@@ -51,6 +52,16 @@ class Bridge:
         self.calls.append('prepare')
         return b'fixed-archive'
 
+    def record(self, task, evidence):
+        self.calls.append('record')
+        fingerprint = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(',', ':'),
+            ensure_ascii=False).encode()).hexdigest()
+        return {'status': 'STAGING_VERIFIED', 'run_id': task['run_id'],
+                'task_id': task['id'], 'epoch': task['epoch'],
+                'evidence_digest': fingerprint, 'external_result': 'UNKNOWN',
+                'final_write': False}
+
 
 class Gate:
     def __init__(self, task):
@@ -100,17 +111,20 @@ def test_host_orders_claim_gates_grant_bundle_and_stage(monkeypatch):
         pulse()
         return {'run_id': task['run_id'], 'task_id': task['id'],
                 'epoch': 1, 'final_write': False,
-                'independent_verification': 'PASS'}
+                'independent_verification': 'PASS',
+                'evidence': {'profile': 'synthetic-only'}}
 
     result = host.run_one(bridge, gate, lambda *_: called.append('provision'),
                           stage, interval=0.01)
     assert result == {'claimed': True, 'run_id': task['run_id'],
                       'staging_attempt': 'COMPLETED', 'external_result': 'UNKNOWN',
                       'independent_verification': 'PASS', 'automatic_replay': False,
+                      'evidence_digest': result['evidence_digest'],
                       'heartbeat_count': result['heartbeat_count']}
     assert result['heartbeat_count'] >= 1
     assert gate.calls == ['issued', 'started', 'started']
     assert bridge.calls.index('begin') < bridge.calls.index('prepare')
+    assert bridge.calls[-1] == 'record'
     assert called[0] == 'provision'
     assert called[1][0]['staging_manifest_digest'] == 'a' * 64
     assert called[1][1]['intent_id'] == bridge.intent_id
@@ -169,6 +183,27 @@ def test_host_rechecks_started_binding_after_provision(monkeypatch):
     assert bridge.calls.count('begin') == 1
 
 
+def test_host_rejects_unbound_verifier_ack(monkeypatch):
+    task = claim()
+    bridge, gate = Bridge(task), Gate(task)
+    archive(monkeypatch, bridge)
+    original = bridge.record
+
+    def wrong_ack(claimed, evidence):
+        return {**original(claimed, evidence), 'evidence_digest': '0' * 64}
+
+    bridge.record = wrong_ack
+
+    def stage(scope, *_args):
+        return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
+                'epoch': scope['epoch'], 'final_write': False,
+                'independent_verification': 'PASS', 'evidence': {'synthetic': 'safe'}}
+
+    with pytest.raises(RuntimeError, match='receipt mismatch'):
+        host.run_one(bridge, gate, lambda *_: None, stage)
+    assert bridge.calls[-1] == 'record'
+
+
 def test_host_idle_and_claim_shape_never_stage():
     bridge, gate = Bridge({'claimed': False}), Gate(claim())
     assert host.run_one(bridge, gate, lambda *_: pytest.fail('provision ran'),
@@ -208,6 +243,12 @@ def test_docker_bridge_uses_stdin_for_lease_and_hides_failure(monkeypatch):
     command, arguments = calls[-1]
     assert task['lease_token'] not in ' '.join(command)
     assert arguments['input'] == (task['lease_token'] + '\n').encode()
+    bridge.record(task, {'synthetic': 'safe'})
+    verify_command, verify_arguments = calls[-1]
+    assert 'verify' in verify_command
+    assert task['lease_token'] not in ' '.join(verify_command)
+    assert verify_arguments['input'] == (
+        task['lease_token'] + '\n' + '{"synthetic":"safe"}' + '\n').encode()
     def wrong_container(command, **_kwargs):
         if command[:2] == ['docker', 'compose']:
             return SimpleNamespace(returncode=0, stdout='a' * 64)
