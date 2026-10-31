@@ -28,17 +28,22 @@ from test_execution_runs import setup_run
 from test_reviews import SPEC
 
 mode = sys.argv[1]
-assert mode in {'seed', 'verify', 'serve-controller', 'serve-controller-runtime'}
+assert mode in {'seed', 'verify', 'serve-controller', 'serve-controller-runtime',
+                'serve-controller-runtime-absent'}
+controller_modes = {'serve-controller', 'serve-controller-runtime',
+                    'serve-controller-runtime-absent'}
+runtime_modes = {'serve-controller-runtime', 'serve-controller-runtime-absent'}
+absent = mode == 'serve-controller-runtime-absent'
 t09 = None
 original = os.environ['ETL_AI_DATABASE_URL']
-if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
+if mode == 'seed' or mode in controller_modes:
     with psycopg.connect(original) as conn:
         conn.execute('CREATE SCHEMA p4_run_recovery')
 os.environ['ETL_AI_DATABASE_URL'] = make_conninfo(
     original, options='-csearch_path=p4_run_recovery')
 migrate()
 
-if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
+if mode == 'seed' or mode in controller_modes:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         key = root / 'identity-key'
@@ -71,7 +76,7 @@ if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
               'reviewer_id': owner_id,
               'evidence': [{'artifact_id': artifact, 'kind': 'requirements'}]}
         review_project = (platform, owner, owner_id, base, job, s2)
-        runtime = mode == 'serve-controller-runtime'
+        runtime = mode in runtime_modes
         if runtime:
             os.environ['ETL_AI_P4_RUNTIME_STAGE'] = 'enabled'
         _, _, operator, _, _, _, _, _, route, approval = setup_run(
@@ -86,7 +91,7 @@ if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
             'environment_id': run['environment_id'], 'kind': 'HOP',
             'purpose': 'EXECUTE', 'run_id': run['id']})
         assert response.status_code == 201, response.text
-        if mode in {'serve-controller', 'serve-controller-runtime'}:
+        if mode in controller_modes:
             print(json.dumps({'ready': {
                 'run_id': run['id'], 'task_id': response.json()['id'],
                 'database_url': os.environ['ETL_AI_DATABASE_URL'],
@@ -113,9 +118,10 @@ if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
                                    (completion['task_id'],)).fetchone()
                 new = conn.execute('SELECT status FROM queue_tasks WHERE id=%s',
                                    (pending.json()['id'],)).fetchone()
-                final_evidence = conn.execute('''SELECT evidence
+                final_row = conn.execute('''SELECT evidence
                     FROM execution_final_verifications WHERE task_id=%s''',
-                    (completion['task_id'],)).fetchone()['evidence']
+                    (completion['task_id'],)).fetchone()
+                final_evidence = final_row['evidence'] if final_row else None
             assert old['status'] == 'UNKNOWN' and old['epoch'] == completion['epoch']
             assert new['status'] == 'QUEUED'
             try:
@@ -127,14 +133,17 @@ if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
                 assert error.code == 'WORKER_FENCED'
             else:
                 raise RuntimeError('P4 T09 stale heartbeat accepted')
-            try:
-                p4_final_verification.record(
-                    UUID(completion['task_id']), UUID(completion['worker_id']),
-                    completion['epoch'], completion['lease_token'], final_evidence)
-            except DomainError as error:
-                assert error.code == 'WORKER_FENCED'
+            if final_evidence is not None:
+                try:
+                    p4_final_verification.record(
+                        UUID(completion['task_id']), UUID(completion['worker_id']),
+                        completion['epoch'], completion['lease_token'], final_evidence)
+                except DomainError as error:
+                    assert error.code == 'WORKER_FENCED'
+                else:
+                    raise RuntimeError('P4 T09 stale final receipt accepted')
             else:
-                raise RuntimeError('P4 T09 stale final receipt accepted')
+                assert absent
             t09 = {'t09_stale_worker_fenced': 'PASS',
                    't09_new_hop_blocked': 'PASS'}
             requested = operator.post(
@@ -149,17 +158,20 @@ if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
             assert observed.get('command') == 'observed'
             detail = operator.get(base + f'/queue/{completion["task_id"]}/reconciliation-p4')
             assert detail.status_code == 200, detail.text
-            assert detail.json()['status'] == 'VERIFIED_COMMITTED'
+            assert detail.json()['status'] == (
+                'VERIFIED_ABSENT' if absent else 'VERIFIED_COMMITTED')
             assert detail.json()['proof_id'] == observed['proof_id']
             assert detail.json()['proof_digest'] == observed['proof_digest']
             confirmed = operator.post(
                 base + f'/queue/{completion["task_id"]}/reconciliation-p4/confirm',
                 json={'proof_id': observed['proof_id'],
                       'proof_digest': observed['proof_digest'],
-                      'reason': '舊 writer 已停止，獨立核對 final 與 ledger 各一筆。'},
+                      'reason': ('舊 writer 已永久封鎖，獨立核對 final 與 ledger 均為零筆。'
+                                 if absent else
+                                 '舊 writer 已停止，獨立核對 final 與 ledger 各一筆。')},
                 headers={'Idempotency-Key': 'p4-e2e-reconciliation-confirm'})
             assert confirmed.status_code == 200, confirmed.text
-            assert confirmed.json()['status'] == 'SUCCEEDED'
+            assert confirmed.json()['status'] == ('FAILED' if absent else 'SUCCEEDED')
             next_hop = queue.claim('HOP', uuid4(), 'CONTROLLED_TEST')
             assert next_hop and str(next_hop['id']) == pending.json()['id']
             try:
@@ -170,7 +182,8 @@ if mode in {'seed', 'serve-controller', 'serve-controller-runtime'}:
                 assert error.code == 'WORKER_FENCED'
             else:
                 raise RuntimeError('P4 old worker revived after confirmation')
-            t09.update(t09_reobserved_committed='PASS',
+            t09.update(t09_reobserved_absent='PASS' if absent else None,
+                       t09_reobserved_committed='PASS' if not absent else None,
                        t09_human_confirmed='PASS',
                        t09_slot_released_after_proof='PASS')
             operator.close()
@@ -281,8 +294,8 @@ with connect() as conn:
     assert len(rows) == 1
     row = rows[0]
     assert row['state'] == 'CONSUMED'
-    assert row['status'] == ('SUCCEEDED' if mode in {
-        'serve-controller', 'serve-controller-runtime'} else 'UNKNOWN')
+    assert row['status'] == ('FAILED' if absent else
+                             'SUCCEEDED' if mode in controller_modes else 'UNKNOWN')
     assert row['consumed_at'] and row['epoch'] == 1
     assert row['run_fingerprint'] == row['fingerprint']
     assert row['snapshot']['scope']['table'] == 'copied'
@@ -307,21 +320,24 @@ with connect() as conn:
     assert publication_attempt['external_result'] == 'UNKNOWN'
     final_verification = conn.execute('''SELECT * FROM execution_final_verifications
         WHERE intent_id=%s''', (row['intent_id'],)).fetchone()
-    assert final_verification
-    assert final_verification['contract_digest'] == publication_attempt['contract_digest']
-    assert final_verification['evidence_digest'] == digest(final_verification['evidence'])
-    assert final_verification['verdict'] == 'PASS'
-    assert final_verification['external_result'] == 'UNKNOWN'
+    if absent:
+        assert final_verification is None
+    else:
+        assert final_verification
+        assert final_verification['contract_digest'] == publication_attempt['contract_digest']
+        assert final_verification['evidence_digest'] == digest(final_verification['evidence'])
+        assert final_verification['verdict'] == 'PASS'
+        assert final_verification['external_result'] == 'UNKNOWN'
     request = conn.execute('''SELECT id,run_id,task_id,epoch,worker_id
         FROM execution_reconciliation_requests WHERE task_id=%s''',
         (row['task_id'],)).fetchone()
-    if mode in {'serve-controller', 'serve-controller-runtime'}:
+    if mode in controller_modes:
         assert request and request['run_id'] == row['id']
-        assert row['status'] == 'SUCCEEDED'
+        assert row['status'] == ('FAILED' if absent else 'SUCCEEDED')
         proof = conn.execute('''SELECT * FROM execution_reconciliation_observations
             WHERE request_id=%s''', (request['id'],)).fetchone()
         assert proof and proof['evidence_digest'] == digest(proof['evidence'])
-        assert proof['verdict'] == 'VERIFIED_COMMITTED'
+        assert proof['verdict'] == ('VERIFIED_ABSENT' if absent else 'VERIFIED_COMMITTED')
     else:
         assert request and request['run_id'] == row['id']
         assert request['task_id'] == row['task_id']
@@ -346,7 +362,8 @@ with connect() as conn:
         'publication_contract_digest': digest(publication),
         'publication_attempt_digest': (publication_attempt['contract_digest']
                                        if publication_attempt else None),
-        'final_evidence_digest': final_verification['evidence_digest'],
+        'final_evidence_digest': (final_verification['evidence_digest']
+                                  if final_verification else None),
         'reconciliation_request_id': str(request['id']) if request else None,
         **(t09 or {})},
         sort_keys=True))

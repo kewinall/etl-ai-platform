@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -23,12 +24,13 @@ import p4_reconciliation_host as reconciliation
 import p4_runtime_final_ledger as runtime_final
 import p4_runtime_roles as roles
 import p4_runtime_schema as schema
+import p4_runtime_secrets as private
 import p4_runtime_stage_table as stage_table
 import p4_runtime_staging as staging
 from p4_verifier_probe import FLOOR_KIB, LAB, inspect, memory_kib
 from p4_vertica_backup import stopped_lab
 from p4_vertica_restore_check import source_backup
-from test_p4_api_run_vertica import FixtureBridge, FixtureGate, line
+from test_p4_api_run_vertica import FixtureBridge, FixtureGate, line, wait_log
 
 ROOT = Path(__file__).resolve().parents[1]
 START_RESERVE_KIB = 13 * 1024 * 1024 // 2
@@ -68,7 +70,15 @@ def _idle_platform():
         raise RuntimeError('P4 integrated Run requires paused idle platform')
 
 
-def run(manifest_path):
+class RunBridge(FixtureBridge):
+    def reserve(self, claim):
+        self.reservation = super().reserve(claim)
+        return self.reservation
+
+
+def run(manifest_path, case='committed'):
+    if case not in {'committed', 'absent'}:
+        raise RuntimeError('P4 integrated Run case invalid')
     if ROOT != Path('/home/homeadmin/projects/etl-ai-platform'):
         raise RuntimeError('P4 integrated Run requires deployment checkout')
     backup, _ = source_backup(manifest_path)
@@ -153,7 +163,8 @@ def run(manifest_path):
                 '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled',
                 '-e', 'ETL_AI_P4_RECONCILE_OBSERVER=enabled',
                 test_image, 'python', 'tests/p4_run_recovery_fixture.py',
-                'serve-controller-runtime'],
+                ('serve-controller-runtime-absent' if case == 'absent' else
+                 'serve-controller-runtime')],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, bufsize=1)
             ready = line(fixture_process, 180)['ready']
@@ -191,7 +202,7 @@ def run(manifest_path):
                                          ".write_guard WHERE scope='etl_ai_p4_synthetic.copied';")
                 if not generation.isdigit():
                     raise RuntimeError('P4 integrated Run guard invalid')
-                bridge = FixtureBridge(fixture, ready)
+                bridge = RunBridge(fixture, ready)
                 gate = FixtureGate(db)
 
                 def provision(scope, envelope, members, check):
@@ -209,19 +220,49 @@ def run(manifest_path):
                 with patch.object(schema, 'expected_stage_tables',
                                   lambda: fixture_stage_tables(db)):
                     result = controller.run_one(bridge, gate, provision, stage,
-                                                publish=publish)
+                                                publish=publish if case == 'committed' else None)
                     pulse()
+                    expected_rows = 1 if case == 'committed' else 0
                     if (not result['claimed'] or result['run_id'] != ready['run_id']
                             or result['publication_attempt'] != 'RESERVED'
                             or result['independent_verification'] != 'PASS'
-                            or result['independent_final_verification'] != 'PASS'
+                            or result.get('independent_final_verification') !=
+                            ('PASS' if case == 'committed' else None)
                             or result['external_result'] != 'UNKNOWN'
                             or result['automatic_replay'] is not False
                             or result['heartbeat_count'] < 1
-                            or _count(schema.RUNTIME + '.batch_ledger') != 1
-                            or _count(schema.TARGET + '.copied') != 1
+                            or _count(schema.RUNTIME + '.batch_ledger') != expected_rows
+                            or _count(schema.TARGET + '.copied') != expected_rows
                             or _count(schema.RUNTIME + '.fenced_runs') != 0):
                         raise RuntimeError('P4 integrated runtime Run oracle failed')
+                    if case == 'absent':
+                        contract = bridge.reservation['contract']
+                        writer = final._fixed_source('P4RuntimeFinalWriter.java',
+                                                     runtime_final.WRITER_DIGEST)
+                        writer_name = final.writer_container_name(ready['task_id'])
+
+                        def interrupted_writer():
+                            password = private.read('runner')
+                            try:
+                                return final._java(vnet, writer_name, writer,
+                                                   [ready['run_id'], contract['scope_key'],
+                                                    stage_name, 'HOLD_AFTER_FINAL_30S'],
+                                                   'runner', password, test_mode=True)
+                            finally:
+                                password = b''
+
+                        with ThreadPoolExecutor(max_workers=1) as pool:
+                            old = pool.submit(interrupted_writer)
+                            try:
+                                wait_log(writer_name, 'P4_HOLD_AFTER_FINAL_STARTED', 30)
+                            finally:
+                                subprocess.run(['docker', 'stop', '--time', '1', writer_name],
+                                               capture_output=True, check=False)
+                            old_result = old.result(timeout=30)
+                        if (old_result.get('status') != 'PROGRAM_FAILED'
+                                or _count(schema.RUNTIME + '.batch_ledger') != 0
+                                or _count(schema.TARGET + '.copied') != 0):
+                            raise RuntimeError('P4 interrupted writer did not roll back')
                     fixture_process.stdin.write(json.dumps({
                         'command': 'done', 'task_id': bridge.claimed['id'],
                         'worker_id': bridge.claimed['worker_id'],
@@ -233,8 +274,10 @@ def run(manifest_path):
                         raise RuntimeError('P4 runtime reconciliation request changed')
                     forbidden = lambda: (_ for _ in ()).throw(
                         RuntimeError('P0 verifier credential must not be read'))
-                    proof = reconciliation.observe_committed(
-                        bridge, ready['task_id'], vnet, forbidden)
+                    proof = (reconciliation.observe_absent(
+                        bridge, ready['task_id'], vnet, forbidden, forbidden)
+                        if case == 'absent' else reconciliation.observe_committed(
+                            bridge, ready['task_id'], vnet, forbidden))
                     fixture_process.stdin.write(json.dumps({
                         'command': 'observed', 'proof_id': proof['proof_id'],
                         'proof_digest': proof['evidence_digest']}) + '\n')
@@ -244,31 +287,51 @@ def run(manifest_path):
                     if (fixture_process.returncode != 0
                             or recovery.get('run_id') != ready['run_id']
                             or recovery.get('task_id') != ready['task_id']
-                            or recovery.get('task_status') != 'SUCCEEDED'
+                            or recovery.get('task_status') !=
+                            ('FAILED' if case == 'absent' else 'SUCCEEDED')
                             or recovery.get('grant_state') != 'CONSUMED'
                             or recovery.get('publication_attempt_digest') !=
                             result['publication_contract_digest']
                             or recovery.get('final_evidence_digest') !=
-                            result['final_evidence_digest']
+                            result.get('final_evidence_digest')
                             or recovery.get('t09_stale_worker_fenced') != 'PASS'
                             or recovery.get('t09_new_hop_blocked') != 'PASS'
-                            or recovery.get('t09_reobserved_committed') != 'PASS'
+                            or recovery.get('t09_reobserved_' + case) != 'PASS'
                             or recovery.get('t09_human_confirmed') != 'PASS'
                             or recovery.get('t09_slot_released_after_proof') != 'PASS'):
                         raise RuntimeError('P4 runtime Run persistence/confirmation failed')
+                    if case == 'absent':
+                        password = private.read('runner')
+                        try:
+                            retry = final._java(vnet, writer_name, writer,
+                                                [ready['run_id'], contract['scope_key'],
+                                                 stage_name], 'runner', password)
+                        finally:
+                            password = b''
+                        if (retry != {'status': 'FENCED'}
+                                or _count(schema.RUNTIME + '.fenced_runs') != 1):
+                            raise RuntimeError('P4 stale writer retry was not fenced')
                 pulse()
                 table = schema.STAGE + '.' + stage_name
                 run_id = ready['run_id']
                 if (_count(table) != 1
-                        or roles.admin('SELECT id||\'|\'||amount FROM ' +
-                                       schema.TARGET + '.copied WHERE '
-                                       "_etl_batch_key='" + run_id + "';") !=
+                        or (_count(schema.TARGET + '.copied') != expected_rows)
+                        or (_count(schema.RUNTIME + '.batch_ledger') != expected_rows)):
+                    raise RuntimeError('P4 runtime final row oracle failed')
+                if (case == 'committed' and
+                        roles.admin('SELECT id||\'|\'||amount FROM ' +
+                                    schema.TARGET + '.copied WHERE '
+                                    "_etl_batch_key='" + run_id + "';") !=
                         '001|10.25'):
                     raise RuntimeError('P4 runtime exact row oracle failed')
-                roles.admin("DELETE FROM " + schema.TARGET + ".copied WHERE "
-                            "_etl_batch_key='" + run_id + "'; COMMIT;", private_sql=True)
-                roles.admin("DELETE FROM " + schema.RUNTIME + ".batch_ledger WHERE "
-                            "batch_key='" + run_id + "'; COMMIT;", private_sql=True)
+                if case == 'committed':
+                    roles.admin("DELETE FROM " + schema.TARGET + ".copied WHERE "
+                                "_etl_batch_key='" + run_id + "'; COMMIT;", private_sql=True)
+                    roles.admin("DELETE FROM " + schema.RUNTIME + ".batch_ledger WHERE "
+                                "batch_key='" + run_id + "'; COMMIT;", private_sql=True)
+                else:
+                    roles.admin("DELETE FROM " + schema.RUNTIME + ".fenced_runs WHERE "
+                                "run_id='" + run_id + "'; COMMIT;", private_sql=True)
                 roles.admin('DROP TABLE ' + table + ';', private_sql=True)
                 roles.admin('UPDATE ' + schema.RUNTIME + '.write_guard SET generation=' +
                             generation + " WHERE scope='etl_ai_p4_synthetic.copied'; COMMIT;",
@@ -286,10 +349,12 @@ def run(manifest_path):
                     raise RuntimeError('P4 integrated Run physical cleanup failed')
                 schema.verify_grants(())
                 clean = True
-                return {'status': 'P4_RUNTIME_API_RUN_PASS',
+                return {'status': ('P4_RUNTIME_API_ABSENT_PASS' if case == 'absent'
+                                   else 'P4_RUNTIME_API_RUN_PASS'),
                         'run_id': ready['run_id'], 'task_id': ready['task_id'],
                         'grant': 'CONSUMED', 'stage': 'HOP_VERIFIED',
-                        'final': 'VERIFIED_COMMITTED',
+                        'final': ('VERIFIED_ABSENT' if case == 'absent' else
+                                  'VERIFIED_COMMITTED'),
                         'reconciliation': 'HUMAN_CONFIRMED',
                         'stale_worker': 'FENCED', 'slot_release': 'AFTER_PROOF',
                         'cleanup': 'VERIFIED', 'automatic_replay': False,
@@ -341,9 +406,11 @@ def run(manifest_path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--manifest', type=Path, required=True)
+    parser.add_argument('--case', choices=('committed', 'absent'),
+                        default='committed')
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.manifest), sort_keys=True))
+        print(json.dumps(run(args.manifest, args.case), sort_keys=True))
     except (RuntimeError, OSError, ValueError, KeyError,
             subprocess.SubprocessError) as error:
         print('P4 integrated Run refused: ' + str(error).splitlines()[0][:180],
