@@ -164,7 +164,8 @@ def _scope(claim):
             'epoch': claim['epoch']}
 
 
-def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval=10):
+def run_one(bridge, gate, provision, stage, environment=nullcontext, *,
+            interval=10, publish=None):
     """Execute at most one claimed staging attempt with no automatic retry.
 
     ``environment`` starts the fixed trial destination and supplies cleanup.
@@ -174,7 +175,8 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval
     independent verifier outcomes, and never write final/ledger.
     Neither a successful stage nor an exception releases the P4 queue slot.
     A verified stage reserves one immutable publication attempt, but this
-    controller never issues the external final/ledger write.
+    controller only issues the external final/ledger write when an explicit
+    trusted publisher is supplied. It never marks the Run committed.
     """
     claimed = bridge.claim()
     if claimed == {'claimed': False}:
@@ -215,6 +217,7 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval
         envelope, members = read_archive(raw, **scope)
         if envelope['intent_id'] != intent['intent_id']:
             raise RuntimeError('P4 bundle intent mismatch')
+        scope['staging_table'] = envelope['manifest']['staging_table']
         pulse.check()
         provision(scope, envelope, members, pulse.check)
         pulse.check()
@@ -244,6 +247,7 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval
                 receipt.get('external_result') != 'UNKNOWN' or
                 receipt.get('final_write') is not False):
             raise RuntimeError('P4 verification receipt mismatch')
+        scope['staging_evidence_digest'] = receipt['evidence_digest']
         pulse.check()
         if gate.check_started_task(scope['task_id'], claimed['worker_id'],
                                    scope['epoch'], claimed['lease_token']) != after:
@@ -259,10 +263,31 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval
                 reservation.get('final_write') is not False or
                 reservation.get('automatic_replay') is not False or
                 not re.fullmatch(r'[0-9a-f]{64}',
-                                 reservation.get('contract_digest', ''))):
+                                 reservation.get('contract_digest', '')) or
+                not isinstance(reservation.get('contract'), dict) or
+                hashlib.sha256(json.dumps(reservation['contract'], sort_keys=True,
+                                          separators=(',', ':'), ensure_ascii=False,
+                                          allow_nan=False).encode()).hexdigest() !=
+                reservation['contract_digest']):
             raise RuntimeError('P4 publication reservation mismatch')
+        publication = None
+        if publish is not None:
+            pulse.check()
+            if gate.check_started_task(scope['task_id'], claimed['worker_id'],
+                                       scope['epoch'], claimed['lease_token']) != after:
+                raise RuntimeError('P4 staging binding changed before final write')
+            pulse.check()
+            publication = publish(scope, reservation, pulse.check)
+            pulse.check()
+            if (publication.get('run_id') != scope['run_id'] or
+                    publication.get('task_id') != scope['task_id'] or
+                    publication.get('epoch') != scope['epoch'] or
+                    publication.get('contract_digest') != reservation['contract_digest'] or
+                    publication.get('independent_final_verification') != 'PASS' or
+                    publication.get('external_result') != 'UNKNOWN'):
+                raise RuntimeError('P4 final verification reply mismatch')
     pulse.check()
-    return {'claimed': True, 'run_id': scope['run_id'],
+    result = {'claimed': True, 'run_id': scope['run_id'],
             'staging_attempt': 'COMPLETED',
             'publication_attempt': 'RESERVED',
             'publication_contract_digest': reservation['contract_digest'],
@@ -270,3 +295,6 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *, interval
             'independent_verification': 'PASS',
             'evidence_digest': receipt['evidence_digest'],
             'automatic_replay': False, 'heartbeat_count': pulse.count}
+    if publication is not None:
+        result['independent_final_verification'] = 'PASS'
+    return result

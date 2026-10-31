@@ -15,9 +15,12 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from uuid import uuid4
 
 import p4_execution_gate as gate_sql
+import p4_final_ledger
 import p4_host_controller as host_controller
 from p4_verifier_probe import FLOOR_KIB, IMAGE, LAB, inspect, memory_kib
 from test_p4_staging_vertica import admin, command, credential, p0_final_counts
@@ -162,6 +165,7 @@ def run():
     fixture_process = None
     table = None
     created_table = False
+    created_physical = []
     stop_watch = threading.Event()
     violation = threading.Event()
     minimum = memory_kib()
@@ -271,6 +275,44 @@ def run():
                     created_table = True
                     admin(f'GRANT SELECT, INSERT ON etl_ai_p4_trial.{table} TO etl_ai_p0_runner;\n'
                           f'GRANT SELECT ON etl_ai_p4_trial.{table} TO etl_ai_p0_verifier;')
+                    if admin("SELECT COUNT(*) FROM v_catalog.schemata WHERE schema_name='synthetic';") != '0':
+                        raise RuntimeError('synthetic trial schema is not empty/isolated')
+                    admin('CREATE SCHEMA synthetic;')
+                    created_physical.append('SCHEMA synthetic')
+                    admin('''CREATE TABLE synthetic.copied (
+                        id VARCHAR(4000), amount NUMERIC(18,2),
+                        _etl_batch_key VARCHAR(100) NOT NULL,
+                        _etl_run_id VARCHAR(100) NOT NULL,
+                        _etl_row_seq INT NOT NULL,
+                        PRIMARY KEY (_etl_batch_key,_etl_row_seq) ENABLED);''')
+                    created_physical.append('TABLE synthetic.copied')
+                    admin('''CREATE TABLE etl_ai_p4_trial.write_guard (
+                        scope VARCHAR(200) NOT NULL PRIMARY KEY ENABLED,
+                        generation INT NOT NULL);''')
+                    created_physical.append('TABLE etl_ai_p4_trial.write_guard')
+                    admin("INSERT INTO etl_ai_p4_trial.write_guard "
+                          "VALUES ('synthetic.copied',0); COMMIT;")
+                    guard_rows = admin("SELECT COUNT(*) FROM etl_ai_p4_trial.write_guard "
+                                       "WHERE scope='synthetic.copied';")
+                    if guard_rows != '1':
+                        raise RuntimeError('P4 guard row missing after provisioning: '
+                                           + repr(guard_rows)[:80])
+                    admin('''CREATE TABLE etl_ai_p4_trial.batch_ledger (
+                        batch_key VARCHAR(100) NOT NULL PRIMARY KEY ENABLED,
+                        scope_key VARCHAR(64) NOT NULL UNIQUE ENABLED,
+                        run_id VARCHAR(100) NOT NULL,
+                        row_count INT NOT NULL);''')
+                    created_physical.append('TABLE etl_ai_p4_trial.batch_ledger')
+                    admin('''GRANT USAGE ON SCHEMA synthetic TO
+                        etl_ai_p0_runner,etl_ai_p0_verifier;
+                        GRANT SELECT,INSERT ON synthetic.copied TO etl_ai_p0_runner;
+                        GRANT SELECT ON synthetic.copied TO etl_ai_p0_verifier;
+                        GRANT SELECT,UPDATE ON etl_ai_p4_trial.write_guard
+                            TO etl_ai_p0_runner;
+                        GRANT SELECT,INSERT ON etl_ai_p4_trial.batch_ledger
+                            TO etl_ai_p0_runner;
+                        GRANT SELECT ON etl_ai_p4_trial.batch_ledger
+                            TO etl_ai_p0_verifier;''')
                     time.sleep(11)  # prove the controller heartbeat before the final Hop gate
                     pulse()
 
@@ -306,12 +348,82 @@ def run():
                             'independent_verification': checked['value_oracle'],
                             'evidence': evidence}
 
-                result = host_controller.run_one(bridge, gate, provision, stage)
+                def publish(scope, reservation, pulse):
+                    pulse()
+                    observed['contract'] = reservation['contract']
+                    outcome = p4_final_ledger.publish_once(
+                        vnet, worker, scope, reservation, credential, pulse)
+                    pulse()
+                    return outcome
+
+                result = host_controller.run_one(bridge, gate, provision, stage,
+                                                 publish=publish)
                 if (not result['claimed'] or result['run_id'] != ready['run_id'] or
                         result['heartbeat_count'] < 1 or
                         result['independent_verification'] != 'PASS' or
-                        result['publication_attempt'] != 'RESERVED'):
+                        result['publication_attempt'] != 'RESERVED' or
+                        result['independent_final_verification'] != 'PASS' or
+                        admin('SELECT COUNT(*) FROM synthetic.copied;') != '1' or
+                        admin('SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger;') != '1' or
+                        p0_final_counts() != baseline):
                     raise RuntimeError('API Run host controller result rejected')
+                contract = observed['contract']
+                writer_source = p4_final_ledger._fixed_source(
+                    'P4FinalWriter.java', p4_final_ledger.WRITER_DIGEST)
+                verifier_source = p4_final_ledger._fixed_source(
+                    'P4FinalVerifier.java', p4_final_ledger.VERIFIER_DIGEST)
+                password = credential('runner')
+                try:
+                    duplicate = p4_final_ledger._java(
+                        vnet, worker, writer_source,
+                        [contract['run_id'], contract['scope_key'],
+                         contract['staging_table']], 'runner', password)
+                    fault_run = str(uuid4())
+                    fault_scope = 'f' * 64
+                    rolled_back = p4_final_ledger._java(
+                        vnet, worker, writer_source,
+                        [fault_run, fault_scope, contract['staging_table'],
+                         'ROLLBACK_BEFORE_LEDGER'], 'runner', password,
+                        test_mode=True)
+                finally:
+                    password = b''
+                password = credential('verifier')
+                try:
+                    absent = p4_final_ledger._java(
+                        vnet, worker, verifier_source,
+                        [fault_run, fault_scope], 'verifier', password)
+                finally:
+                    password = b''
+                if (duplicate != {'status': 'ALREADY_PUBLISHED'} or
+                        rolled_back != {'status': 'ROLLED_BACK_BEFORE_LEDGER'} or
+                        absent != {'status': 'VERIFIED_ABSENT', 'final_rows': 0,
+                                   'ledger_rows': 0, 'read_only': True} or
+                        admin('SELECT COUNT(*) FROM synthetic.copied;') != '1' or
+                        admin('SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger;') != '1'):
+                    raise RuntimeError('P4 T05 rollback or T06 duplicate oracle failed')
+                race_scope = 'e' * 64
+                race_runs = [str(uuid4()), str(uuid4())]
+
+                def race(index):
+                    secret = credential('runner')
+                    try:
+                        return p4_final_ledger._java(
+                            vnet, worker + '-race-' + str(index), writer_source,
+                            [race_runs[index], race_scope,
+                             contract['staging_table'], 'HOLD_GUARD_1500'],
+                            'runner', secret, test_mode=True)
+                    finally:
+                        secret = b''
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    outcomes = list(pool.map(race, range(2)))
+                statuses = sorted(item.get('status') for item in outcomes)
+                if (statuses != ['ALREADY_PUBLISHED', 'COMMIT_ACKNOWLEDGED'] or
+                        admin('SELECT COUNT(*) FROM synthetic.copied;') != '2' or
+                        admin('SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger;') != '2' or
+                        admin("SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger "
+                              "WHERE scope_key='" + race_scope + "';") != '1'):
+                    raise RuntimeError('P4 T07 concurrent scope oracle failed')
                 fixture_process.stdin.write('done\n')
                 fixture_process.stdin.flush()
                 recovery = line(fixture_process, 20)
@@ -333,18 +445,30 @@ def run():
                         'value_oracle': observed['value_oracle'],
                         'publication_contract_digest': recovery['publication_contract_digest'],
                         'publication_attempt': result['publication_attempt'],
-                        'heartbeat_10s': result['heartbeat_count'], 'final_write': False,
+                        'heartbeat_10s': result['heartbeat_count'],
+                        'independent_final_verification': 'PASS',
+                        't05_rollback_before_ledger': 'PASS',
+                        't06_duplicate_no_rewrite': 'PASS',
+                        't07_concurrent_scope_guard': 'PASS',
+                        'final_write': True, 'external_result': 'UNKNOWN',
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}
             finally:
                 stop_watch.set()
                 watcher.join(timeout=3)
+                for name in (worker, worker + '-race-0', worker + '-race-1'):
+                    subprocess.run(['docker', 'stop', '--time', '1', name],
+                                   capture_output=True, check=False)
                 if lab_started and inspect()['State']['Running'] and created_table:
+                    for object_name in reversed(created_physical):
+                        admin('DROP ' + object_name + ';')
                     admin(f'DROP TABLE etl_ai_p4_trial.{table};')
                     count = admin("SELECT COUNT(*) FROM v_catalog.tables WHERE "
                                   "table_schema='etl_ai_p4_trial' AND "
                                   f"table_name='{table}';")
-                    if count != '0':
+                    remaining = admin("SELECT COUNT(*) FROM v_catalog.schemata "
+                                      "WHERE schema_name='synthetic';")
+                    if count != '0' or remaining != '0':
                         raise RuntimeError('API Run staging table cleanup failed')
         finally:
             stop_watch.set()

@@ -114,5 +114,6 @@ def reserve_once(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str):
         return {'status': 'PUBLICATION_ATTEMPT_RESERVED',
                 'run_id': str(run['id']), 'task_id': str(task_id), 'epoch': epoch,
                 'intent_id': str(intent['id']), 'scope_digest': scope_digest,
-                'contract_digest': fingerprint, 'external_result': 'UNKNOWN',
+                'contract_digest': fingerprint, 'contract': contract,
+                'external_result': 'UNKNOWN',
                 'final_write': False, 'automatic_replay': False}

@@ -53,6 +53,7 @@ def test_attempt_requires_flag_and_records_one_immutable_unknown(
         row = conn.execute('SELECT * FROM execution_publication_attempts WHERE run_id=%s',
                            (run['id'],)).fetchone()
         assert row['contract_digest'] == digest(row['contract'])
+        assert outcome['contract'] == row['contract']
         assert row['contract']['staging_evidence_digest'] == receipt['evidence_digest']
         assert row['contract']['batch_key'] == run['id']
         assert row['contract']['scope_key'] == row['scope_digest']

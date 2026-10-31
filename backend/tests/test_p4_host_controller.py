@@ -64,10 +64,15 @@ class Bridge:
 
     def reserve(self, task):
         self.calls.append('reserve')
+        contract = {'profile': 'P4_RUN_SYNTHETIC_V1', 'run_id': task['run_id']}
+        fingerprint = hashlib.sha256(json.dumps(
+            contract, sort_keys=True, separators=(',', ':'),
+            ensure_ascii=False).encode()).hexdigest()
         return {'status': 'PUBLICATION_ATTEMPT_RESERVED',
                 'run_id': task['run_id'], 'task_id': task['id'],
                 'epoch': task['epoch'], 'intent_id': self.intent_id,
-                'contract_digest': 'd' * 64, 'external_result': 'UNKNOWN',
+                'contract_digest': fingerprint, 'contract': contract,
+                'external_result': 'UNKNOWN',
                 'final_write': False, 'automatic_replay': False}
 
 
@@ -96,7 +101,9 @@ class Gate:
 
 def archive(monkeypatch, bridge):
     monkeypatch.setattr(host, 'read_archive', lambda raw, **scope: (
-        {'intent_id': bridge.intent_id}, {'bundle.json': b'fixed'}))
+        {'intent_id': bridge.intent_id,
+         'manifest': {'staging_table': 'stg_' + uuid4().hex}},
+        {'bundle.json': b'fixed'}))
     original = bridge.begin
 
     def begin(task):
@@ -127,7 +134,7 @@ def test_host_orders_claim_gates_grant_bundle_and_stage(monkeypatch):
     assert result == {'claimed': True, 'run_id': task['run_id'],
                       'staging_attempt': 'COMPLETED', 'external_result': 'UNKNOWN',
                       'publication_attempt': 'RESERVED',
-                      'publication_contract_digest': 'd' * 64,
+                      'publication_contract_digest': result['publication_contract_digest'],
                       'independent_verification': 'PASS', 'automatic_replay': False,
                       'evidence_digest': result['evidence_digest'],
                       'heartbeat_count': result['heartbeat_count']}
@@ -258,6 +265,35 @@ def test_host_rejects_unbound_reservation_reply(monkeypatch):
 
     with pytest.raises(RuntimeError, match='reservation mismatch'):
         host.run_one(bridge, gate, lambda *_: None, stage)
+    assert bridge.calls[-1] == 'reserve'
+
+
+def test_host_invokes_explicit_publisher_once_after_last_gate(monkeypatch):
+    task = claim()
+    bridge, gate = Bridge(task), Gate(task)
+    archive(monkeypatch, bridge)
+    seen = []
+
+    def stage(scope, *_args):
+        return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
+                'epoch': scope['epoch'], 'final_write': False,
+                'independent_verification': 'PASS',
+                'evidence': {'synthetic': 'safe'}}
+
+    def publish(scope, reservation, pulse):
+        pulse()
+        seen.append((scope.copy(), reservation.copy(), len(gate.calls)))
+        return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
+                'epoch': scope['epoch'],
+                'contract_digest': reservation['contract_digest'],
+                'independent_final_verification': 'PASS',
+                'external_result': 'UNKNOWN'}
+
+    result = host.run_one(bridge, gate, lambda *_: None, stage,
+                          publish=publish)
+    assert result['independent_final_verification'] == 'PASS'
+    assert result['external_result'] == 'UNKNOWN'
+    assert len(seen) == 1 and seen[0][2] == 5
     assert bridge.calls[-1] == 'reserve'
 
 
