@@ -316,7 +316,9 @@ def run():
                 if (recovery.get('grant_state') != 'CONSUMED' or
                         recovery.get('run_id') != ready['run_id'] or
                         recovery.get('task_id') != ready['task_id'] or
-                        recovery.get('verification_digest') != result['evidence_digest']):
+                        recovery.get('verification_digest') != result['evidence_digest'] or
+                        not re.fullmatch(r'[0-9a-f]{64}',
+                                         recovery.get('publication_contract_digest', ''))):
                     raise RuntimeError('API Run persistent intent/attempt readback failed')
                 fixture_process.wait(timeout=30)
                 if fixture_process.returncode != 0:
@@ -325,6 +327,7 @@ def run():
                         'task_id': ready['task_id'], 'grant': 'CONSUMED',
                         'staging_rows': observed['staging_rows'],
                         'value_oracle': observed['value_oracle'],
+                        'publication_contract_digest': recovery['publication_contract_digest'],
                         'heartbeat_10s': result['heartbeat_count'], 'final_write': False,
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}

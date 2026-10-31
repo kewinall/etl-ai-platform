@@ -9,9 +9,11 @@ from uuid import uuid4
 
 import psycopg
 from app import p4_staging_attempt, p4_staging_verification, p4_write_intent, queue
+from app.contracts import digest
 from app.db import connect
 from app.identity import bootstrap_token
 from app.migrate import migrate
+from app.p4_publication_contract import synthetic_contract
 from psycopg.conninfo import make_conninfo
 from test_auth import ORIGIN, activate, client, create_user, sign_in
 from test_execution_runs import setup_run
@@ -140,6 +142,13 @@ with connect() as conn:
         FROM execution_staging_verifications WHERE intent_id=%s''',
         (row['intent_id'],)).fetchone()
     assert verification and verification['verdict'] == 'PASS'
+    publication = synthetic_contract(
+        conn.execute('SELECT * FROM execution_publication_plans WHERE intent_id=%s',
+                     (row['intent_id'],)).fetchone(),
+        conn.execute('SELECT * FROM execution_staging_attempts WHERE intent_id=%s',
+                     (row['intent_id'],)).fetchone(),
+        conn.execute('SELECT * FROM execution_staging_verifications WHERE intent_id=%s',
+                     (row['intent_id'],)).fetchone())
     print(json.dumps({
         'run_id': str(row['id']), 'fingerprint': row['fingerprint'],
         'grant_state': row['state'], 'grant_expires_at': row['expires_at'].isoformat(),
@@ -151,5 +160,6 @@ with connect() as conn:
         'publication_plan_digest': row['snapshot_digest'],
         'staging_manifest_digest': row['staging_manifest_digest'],
         'bound_hpl_sha256': row['bound_hpl_sha256'],
-        'verification_digest': verification['evidence_digest'] if verification else None},
+        'verification_digest': verification['evidence_digest'],
+        'publication_contract_digest': digest(publication)},
         sort_keys=True))

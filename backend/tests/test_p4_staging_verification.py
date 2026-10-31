@@ -6,6 +6,7 @@ import pytest
 from app import p4_staging_verification as verification
 from app.contracts import DomainError, digest
 from app.db import connect
+from app.p4_publication_contract import synthetic_contract
 from test_auth import admin, auth_env
 from test_p4_staging_attempt import consumed, invoke
 from test_reviews import review_project
@@ -61,6 +62,14 @@ def test_verifier_receipt_is_immutable_and_atomic(review_project, tmp_path,
         assert stored['verifier_profile'] == verification.PROFILE
         assert stored['evidence'] == facts and stored['evidence_digest'] == digest(facts)
         assert stored['hop_output_rows'] == stored['verifier_rows'] == 1
+        plan = conn.execute('SELECT * FROM execution_publication_plans WHERE run_id=%s',
+                            (run['id'],)).fetchone()
+        attempt_row = conn.execute('SELECT * FROM execution_staging_attempts WHERE run_id=%s',
+                                   (run['id'],)).fetchone()
+        publication = synthetic_contract(plan, attempt_row, stored)
+        assert publication['batch_key'] == run['id']
+        assert publication['scope_key'] == plan['scope_digest']
+        assert publication['staging_evidence_digest'] == receipt['evidence_digest']
         assert conn.execute("SELECT count(*) n FROM audit_events WHERE kind='p4_staging_verified'").fetchone()['n'] == 1
         assert conn.execute("SELECT count(*) n FROM outbox o JOIN audit_events a ON a.id=o.event_id WHERE a.kind='p4_staging_verified'").fetchone()['n'] == 1
         assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',

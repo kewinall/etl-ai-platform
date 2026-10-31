@@ -1,0 +1,109 @@
+"""The synthetic final writer receives only a pinned, verified P4 batch."""
+from copy import deepcopy
+from uuid import uuid4
+
+import pytest
+from app.contracts import DomainError, digest
+from app.design_contract import Target
+from app.p4_publication_contract import synthetic_contract
+from app.p4_staging_verification import IMAGE_SHA256, PROFILE, PROGRAM_SHA256
+
+
+def sample():
+    run_id, intent_id, task_id, project_id = (str(uuid4()) for _ in range(4))
+    target = Target.model_validate({
+        'connection_ref': 'trial', 'schema_name': 'synthetic',
+        'table_name': 'copied', 'fields': [
+            {'name': 'id', 'type': 'STRING'},
+            {'name': 'amount', 'type': 'DECIMAL', 'precision': 18, 'scale': 2}],
+    }).model_dump()
+    scope = {'engine': 'VERTICA', 'host': 'vertica-lab', 'port': 5433,
+             'database': 'AIServer', 'schema': 'synthetic', 'table': 'copied',
+             'business_date': '2026-10-31', 'batch_code': 'SYNTHETIC'}
+    snapshot = {'scope': scope, 'target_spec': target,
+                'candidate_hpl_sha256': 'a' * 64,
+                'candidate_manifest_digest': 'b' * 64}
+    plan = {'run_id': run_id, 'intent_id': intent_id, 'project_id': project_id,
+            'snapshot': snapshot,
+            'scope_digest': digest(scope), 'snapshot_digest': digest(snapshot)}
+    manifest = {'run_id': run_id, 'staging_schema': 'etl_ai_p4_trial',
+                'staging_table': 'stg_' + run_id.replace('-', ''),
+                'staging_columns': [
+                    {'position': 1, 'stream_name': 'id', 'staging_column': 'c0001'},
+                    {'position': 2, 'stream_name': 'amount', 'staging_column': 'c0002'}],
+                'bound_hpl_sha256': 'c' * 64,
+                'candidate_hpl_sha256': 'a' * 64,
+                'candidate_manifest_digest': 'b' * 64,
+                'target_digest': digest(target),
+                'staging_only': True, 'final_write_authorized': False}
+    manifest['manifest_digest'] = digest(manifest)
+    attempt = {'run_id': run_id, 'intent_id': intent_id,
+               'project_id': project_id,
+               'staging_manifest': manifest,
+               'staging_manifest_digest': manifest['manifest_digest'],
+               'bound_hpl_sha256': manifest['bound_hpl_sha256']}
+    evidence = {'profile': PROFILE, 'run_id': run_id, 'task_id': task_id,
+                'epoch': 1, 'intent_id': intent_id,
+                'staging_manifest_digest': manifest['manifest_digest'],
+                'bound_hpl_sha256': manifest['bound_hpl_sha256'],
+                'staging_table': manifest['staging_table'],
+                'hop_output_rows': 1, 'verifier_rows': 1,
+                'value_oracle': 'PASS', 'read_only': True, 'final_write': False,
+                'verifier_role': 'etl_ai_p0_verifier',
+                'verifier_image_sha256': IMAGE_SHA256,
+                'verifier_program_sha256': PROGRAM_SHA256}
+    verification = {'run_id': run_id, 'intent_id': intent_id,
+                    'project_id': project_id,
+                    'task_id': task_id, 'epoch': 1, 'verdict': 'PASS',
+                    'verifier_profile': PROFILE,
+                    'staging_manifest_digest': manifest['manifest_digest'],
+                    'bound_hpl_sha256': manifest['bound_hpl_sha256'],
+                    'verifier_rows': 1, 'evidence': evidence,
+                    'evidence_digest': digest(evidence)}
+    return plan, attempt, verification
+
+
+def test_verified_synthetic_contract_pins_one_batch():
+    plan, attempt, verification = sample()
+    result = synthetic_contract(plan, attempt, verification)
+    assert result['run_id'] == result['batch_key'] == plan['run_id']
+    assert result['scope_key'] == plan['scope_digest']
+    assert result['expected_rows'] == 1
+    assert result['staging_table'] == attempt['staging_manifest']['staging_table']
+    assert 'password' not in result and 'credential' not in result
+
+
+@pytest.mark.parametrize('change', [
+    'different_scope', 'different_target', 'different_stage',
+    'different_candidate', 'different_receipt', 'missing_oracle',
+    'wrong_profile', 'wrong_rows', 'extra_evidence', 'other_intent',
+    'other_project',
+])
+def test_changed_basis_is_rejected(change):
+    plan, attempt, verification = deepcopy(sample())
+    if change == 'different_scope':
+        plan['snapshot']['scope']['table'] = 'alias'
+    elif change == 'different_target':
+        plan['snapshot']['target_spec']['table_name'] = 'other'
+    elif change == 'different_stage':
+        attempt['staging_manifest']['staging_table'] = 'stg_' + uuid4().hex
+    elif change == 'different_candidate':
+        plan['snapshot']['candidate_hpl_sha256'] = 'f' * 64
+        plan['snapshot_digest'] = digest(plan['snapshot'])
+    elif change == 'different_receipt':
+        verification['evidence']['staging_table'] = 'stg_' + uuid4().hex
+    elif change == 'missing_oracle':
+        verification['evidence']['value_oracle'] = 'FAIL'
+    elif change == 'wrong_profile':
+        verification['verifier_profile'] = 'UNREVIEWED'
+    elif change == 'wrong_rows':
+        verification['verifier_rows'] = 2
+    elif change == 'extra_evidence':
+        verification['evidence']['unexpected'] = 'ignored'
+    elif change == 'other_intent':
+        attempt['intent_id'] = str(uuid4())
+    elif change == 'other_project':
+        verification['project_id'] = str(uuid4())
+    with pytest.raises(DomainError) as error:
+        synthetic_contract(plan, attempt, verification)
+    assert error.value.code == 'P4_PUBLICATION_CONTRACT_INVALID'
