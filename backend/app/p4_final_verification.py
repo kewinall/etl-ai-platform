@@ -11,10 +11,15 @@ from app.contracts import DomainError, digest
 from app.db import connect
 from app.events import emit
 from app.identity import token_digest
-from app.p4_publication_contract import _uuid
+from app.p4_publication_contract import DESTINATIONS, _uuid
 from app.p4_staging_verification import IMAGE_SHA256, PROFILE
 
 PROGRAM_SHA256 = '6a51f495dc314849b272feb9476d6c0334819cb4ea00c2a253d0c7c08f60b97b'
+RUNTIME_PROGRAM_SHA256 = '9a20dfb3672e02c23b2cfe46d9b8452751f6128ed91b13d6716063aa41f0b0a2'
+VERIFIERS = {
+    'synthetic': ('etl_ai_p0_verifier', PROGRAM_SHA256),
+    'etl_ai_p4_synthetic': ('etl_ai_trial_verifier', RUNTIME_PROGRAM_SHA256),
+}
 FIELDS = frozenset({
     'profile', 'project_id', 'run_id', 'task_id', 'epoch', 'intent_id',
     'contract_digest', 'staging_evidence_digest', 'batch_key', 'scope_key',
@@ -37,7 +42,8 @@ def validate(evidence, task_id, epoch):
                        ('project_id', 'run_id', 'task_id', 'intent_id'))
             or evidence['task_id'] != str(task_id)
             or type(evidence['epoch']) is not int or evidence['epoch'] != epoch
-            or evidence['target_schema'] != 'synthetic'
+            or not isinstance(evidence['target_schema'], str)
+            or evidence['target_schema'] not in VERIFIERS
             or evidence['target_table'] != 'copied'
             or evidence['batch_key'] != evidence['run_id']
             or type(evidence['expected_rows']) is not int
@@ -48,9 +54,9 @@ def validate(evidence, task_id, epoch):
             or evidence['ledger_rows'] != 1
             or evidence['verdict'] != 'PASS'
             or evidence['read_only'] is not True
-            or evidence['verifier_role'] != 'etl_ai_p0_verifier'
+            or (evidence['verifier_role'], evidence['verifier_program_sha256']) !=
+            VERIFIERS[evidence['target_schema']]
             or evidence['verifier_image_sha256'] != IMAGE_SHA256
-            or evidence['verifier_program_sha256'] != PROGRAM_SHA256
             or evidence['writer_ack'] not in {'COMMIT_ACKNOWLEDGED', 'UNKNOWN'}
             or evidence['external_result'] != 'UNKNOWN'
             or evidence['automatic_replay'] is not False):
@@ -99,7 +105,9 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
                 or attempt['contract']['batch_key'] != evidence['batch_key']
                 or attempt['contract']['expected_rows'] != evidence['expected_rows']
                 or attempt['contract']['target_schema'] != evidence['target_schema']
-                or attempt['contract']['target_table'] != evidence['target_table']):
+                or attempt['contract']['target_table'] != evidence['target_table']
+                or DESTINATIONS.get(attempt['contract'].get('staging_schema')) !=
+                (evidence['target_schema'], evidence['target_table'])):
             _reject('P4_FINAL_SCOPE_CHANGED', 'final 核對與一次性發布範圍不一致。')
         if conn.execute('''SELECT 1 FROM execution_final_verifications
             WHERE intent_id=%s''', (attempt['intent_id'],)).fetchone():
@@ -114,7 +122,7 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PASS',%s,%s)''',
                 (attempt['intent_id'], task['project_id'], task['run_id'], task_id,
                  epoch, worker_id, attempt['contract_digest'], PROFILE,
-                 IMAGE_SHA256, PROGRAM_SHA256, evidence['final_rows'],
+                 IMAGE_SHA256, evidence['verifier_program_sha256'], evidence['final_rows'],
                  evidence['ledger_rows'], evidence['writer_ack'],
                  Jsonb(evidence), fingerprint))
         except UniqueViolation:

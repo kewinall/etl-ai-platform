@@ -13,6 +13,10 @@ WRITER_DIGEST = '6994739f07dfe045410163ef72128c9cccc671c6488ff8ad517bff90de8c0c2
 VERIFIER_DIGEST = '6a51f495dc314849b272feb9476d6c0334819cb4ea00c2a253d0c7c08f60b97b'
 FENCE_DIGEST = '7f6c38f9e7fbab54cd9013c0597bc9c503bb79f88257f045ea26e1bca1accd03'
 ABSENT_DIGEST = 'b3c9cf3473dad1f74f25fe0dd00a0f55751e420b21a501f46050de951b4f2285'
+DESTINATIONS = {
+    'etl_ai_p4_trial': ('synthetic', 'copied'),
+    'etl_ai_p4_stage': ('etl_ai_p4_synthetic', 'copied'),
+}
 
 
 def _uuid(value):
@@ -22,10 +26,12 @@ def _uuid(value):
         return False
 
 
-def validate(scope, reservation):
+def validate(scope, reservation, *, expected_stage='etl_ai_p4_trial'):
     """Accept only the immutable synthetic contract and bound host identities."""
     if not isinstance(scope, dict) or not isinstance(reservation, dict):
         raise TypeError('P4 publication reservation malformed')
+    if expected_stage not in DESTINATIONS:
+        raise RuntimeError('P4 publication destination invalid')
     contract = reservation.get('contract')
     if not isinstance(contract, dict):
         raise TypeError('P4 publication contract unavailable')
@@ -56,13 +62,14 @@ def validate(scope, reservation):
             or contract['batch_key'] != contract['run_id']
             or type(contract['expected_rows']) is not int
             or contract['expected_rows'] != 1
-            or contract['staging_schema'] != 'etl_ai_p4_trial'
+            or contract['staging_schema'] != expected_stage
+            or contract['staging_schema'] != scope.get('staging_schema', expected_stage)
             or contract['staging_table'] != 'stg_' + UUID(contract['run_id']).hex
             or contract['staging_table'] != scope.get('staging_table')
             or contract['staging_evidence_digest'] !=
             scope.get('staging_evidence_digest')
-            or contract['target_schema'] != 'synthetic'
-            or contract['target_table'] != 'copied'
+            or (contract['target_schema'], contract['target_table']) !=
+            DESTINATIONS[expected_stage]
             or not re.fullmatch(r'[0-9a-f]{64}', contract['scope_key'])
             or not re.fullmatch(r'[0-9a-f]{64}',
                                 contract['staging_evidence_digest'])
