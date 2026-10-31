@@ -17,7 +17,8 @@ from p4_verifier_probe import FLOOR_KIB, LAB, inspect, memory_kib
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = 'etl_ai_p4_runtime'
 TARGET = 'etl_ai_p4_synthetic'
-SCHEMAS = (RUNTIME, TARGET)
+STAGE = 'etl_ai_p4_stage'
+SCHEMAS = (RUNTIME, TARGET, STAGE)
 LAB_ID = '4d2487fbdc31a3087de1bc94c5f9acc34b10bd00e6c0de69891c84878ff19e85'
 LAB_IMAGE = 'sha256:333cfd060b480e17d3ed0b4b2aa481b59a88cd7587fe8ac6a7947ab64ff18c83'
 TABLE_DDL = {
@@ -57,8 +58,10 @@ EXPECTED_COLUMNS = {
 PRIVILEGES = {
     ('runner', 'SCHEMA', '', RUNTIME): {'USAGE'},
     ('runner', 'SCHEMA', '', TARGET): {'USAGE'},
+    ('runner', 'SCHEMA', '', STAGE): {'USAGE'},
     ('verifier', 'SCHEMA', '', RUNTIME): {'USAGE'},
     ('verifier', 'SCHEMA', '', TARGET): {'USAGE'},
+    ('verifier', 'SCHEMA', '', STAGE): {'USAGE'},
     ('fencer', 'SCHEMA', '', RUNTIME): {'USAGE'},
     ('runner', 'TABLE', RUNTIME, 'write_guard'): {'SELECT', 'UPDATE'},
     ('runner', 'TABLE', RUNTIME, 'batch_ledger'): {'SELECT', 'INSERT'},
@@ -90,7 +93,8 @@ def count(sql):
 
 def catalog_tables():
     result = roles.admin("SELECT table_schema||'.'||table_name FROM v_catalog.tables "
-                         "WHERE table_schema IN ('etl_ai_p4_runtime','etl_ai_p4_synthetic') "
+                         "WHERE table_schema IN ('etl_ai_p4_runtime','etl_ai_p4_synthetic',"
+                         "'etl_ai_p4_stage') "
                          "ORDER BY 1;")
     return set(result.splitlines()) if result else set()
 
@@ -180,6 +184,10 @@ def ensure_grants():
 def verify_grants():
     if catalog_grants() != expected_grants():
         raise RuntimeError('P4 dedicated user grant matrix mismatch')
+    if count("SELECT COUNT(*) FROM v_catalog.grants WHERE object_type='SCHEMA' "
+             "AND object_name='etl_ai_p4_stage' AND grantee NOT IN "
+             "('dbadmin','etl_ai_trial_runner','etl_ai_trial_verifier');"):
+        raise RuntimeError('P4 staging schema has unexpected grantee')
 
 
 def access(role, sql, *, allowed):
