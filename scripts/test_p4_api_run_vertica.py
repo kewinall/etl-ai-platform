@@ -675,6 +675,73 @@ def run():
                         'retry': retry_fenced, 'verifier': verified_absent}),
                         file=sys.stderr)
                     raise RuntimeError('P4 physical absence fence oracle failed')
+                host_scope = {
+                    'profile': 'P4_RUN_SYNTHETIC_V1',
+                    'project_id': str(uuid4()), 'run_id': absent_run,
+                    'task_id': absent_task, 'epoch': 1,
+                    'worker_id': str(uuid4()), 'request_id': str(uuid4()),
+                    'intent_id': str(uuid4()), 'contract_digest': '2' * 64,
+                    'scope_key': absent_scope, 'final_evidence_digest': None,
+                }
+                host_observations = []
+
+                def host_bridge_call(_bridge, action, task_id, evidence=None):
+                    if task_id != absent_task:
+                        raise RuntimeError('P4 absent host task changed')
+                    if action == 'scope' and evidence is None:
+                        return host_scope
+                    if action != 'observe' or evidence is None:
+                        raise RuntimeError('P4 absent host bridge action invalid')
+                    if (any(evidence.get(key) != value
+                            for key, value in host_scope.items()) or
+                            evidence.get('verdict') != 'VERIFIED_ABSENT' or
+                            evidence.get('fenced') is not True or
+                            evidence.get('final_rows') != 0 or
+                            evidence.get('ledger_rows') != 0):
+                        raise RuntimeError('P4 absent host evidence invalid')
+                    host_observations.append(evidence)
+                    return {'status': 'VERIFIED_ABSENT',
+                            'task_status': 'UNKNOWN',
+                            'proof_id': str(uuid4()),
+                            'evidence_digest': hashlib.sha256(json.dumps(
+                                evidence, sort_keys=True, separators=(',', ':'),
+                                ensure_ascii=False, allow_nan=False
+                            ).encode()).hexdigest(),
+                            'automatic_replay': False}
+
+                fixed_absent_writer = p4_final_ledger.writer_container_name(
+                    absent_task)
+                command(['docker', 'create', '--name', fixed_absent_writer,
+                         '--entrypoint', 'true', IMAGE])
+                try:
+                    with patch.object(p4_reconciliation_host, '_call',
+                                      side_effect=host_bridge_call):
+                        try:
+                            p4_reconciliation_host.observe_absent(
+                                bridge, absent_task, vnet,
+                                lambda: credential('runner'),
+                                lambda: credential('verifier'))
+                        except RuntimeError as error:
+                            if 'old final writer still exists' not in str(error):
+                                raise
+                        else:
+                            raise RuntimeError('P4 absent host accepted old writer')
+                finally:
+                    command(['docker', 'rm', fixed_absent_writer])
+                with patch.object(p4_reconciliation_host, '_call',
+                                  side_effect=host_bridge_call):
+                    host_absent = p4_reconciliation_host.observe_absent(
+                        bridge, absent_task, vnet,
+                        lambda: credential('runner'),
+                        lambda: credential('verifier'))
+                if (host_absent['status'] != 'VERIFIED_ABSENT' or
+                        len(host_observations) != 1 or
+                        host_observations[0]['fence_program_sha256'] !=
+                        p4_final_ledger.FENCE_DIGEST or
+                        host_observations[0]['verifier_program_sha256'] !=
+                        p4_final_ledger.ABSENT_DIGEST or
+                        p0_final_counts() != baseline):
+                    raise RuntimeError('P4 host fenced absence proof rejected')
                 fixture_process.stdin.write(json.dumps({
                     'command': 'done',
                     'task_id': bridge.claimed['id'],
@@ -762,6 +829,7 @@ def run():
                         't09_slot_released_after_proof': 'PASS',
                         't09_physical_absent_fence': 'PASS',
                         't09_stale_run_retry_fenced': 'PASS',
+                        't09_host_absent_observation': 'PASS',
                         'final_write': True, 'external_result': 'UNKNOWN',
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}

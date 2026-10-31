@@ -57,10 +57,12 @@ function P4ReconciliationRequest({ base, taskId, active, onConfirmed }: {
     {record === null ? <p role="status">載入人工核對狀態…</p> : record.requested ?
       <><p className="notice" role="status">{record.status === 'VERIFIED_COMMITTED' ?
         '已查驗資料成功寫入，原執行程序已停止；請確認結案。' :
+        record.status === 'VERIFIED_ABSENT' ?
+        '已封鎖原執行程序，且獨立查驗未發現已提交資料；請確認以失敗結案。本次不會自動重跑。' :
         record.proof_id ? '核對證據已過期，需重新查驗。工作仍標記為失聯，不會重新執行。' :
         '人工核對已申請，等待獨立查驗。工作仍標記為失聯，不會重新執行。'}
         {record.created_at && '申請時間：' + new Date(record.created_at).toLocaleString()}</p>
-        {record.status === 'VERIFIED_COMMITTED' && record.proof_id && record.proof_digest &&
+        {['VERIFIED_COMMITTED', 'VERIFIED_ABSENT'].includes(record.status ?? '') && record.proof_id && record.proof_digest &&
           <form onSubmit={event => { event.preventDefault(); void a.run(async () => {
             await send(path + '/confirm', 'POST', { proof_id: record.proof_id,
               proof_digest: record.proof_digest, reason: confirmation })
@@ -69,7 +71,7 @@ function P4ReconciliationRequest({ base, taskId, active, onConfirmed }: {
             <details><summary>查看核對證據</summary><p className="fine muted mono">摘要：{record.proof_digest}</p></details>
             <Field label="人工確認理由（至少 10 字）"><textarea required minLength={10} maxLength={2000}
               value={confirmation} onChange={event => setConfirmation(event.target.value)}/></Field>
-            <button disabled={a.busy || confirmation.trim().length < 10}>確認已提交並結案</button>
+            <button disabled={a.busy || confirmation.trim().length < 10}>{record.status === 'VERIFIED_ABSENT' ? '確認未提交並以失敗結案' : '確認已提交並結案'}</button>
           </form>}</> :
       <form onSubmit={event => { event.preventDefault(); void a.run(async () => {
         await send(path, 'POST', { reason }); await refresh(); setReason('')

@@ -94,3 +94,74 @@ def observe_committed(bridge, task_id, network, verifier_password):
             or recorded['automatic_replay'] is not False):
         raise RuntimeError('P4 observation receipt mismatch')
     return recorded
+
+
+def observe_absent(bridge, task_id, network, fence_password,
+                   verifier_password):
+    """Fence the exact old Run before accepting a read-only zero-row proof."""
+    if not isinstance(task_id, str) or str(UUID(task_id)) != task_id:
+        raise RuntimeError('P4 task identity invalid')
+    scope = _call(bridge, 'scope', task_id)
+    required = {'profile', 'project_id', 'run_id', 'task_id', 'epoch',
+                'worker_id', 'request_id', 'intent_id', 'contract_digest',
+                'scope_key', 'final_evidence_digest'}
+    if (set(scope) != required or scope['task_id'] != task_id
+            or scope['profile'] != 'P4_RUN_SYNTHETIC_V1'
+            or any(not re.fullmatch(r'[0-9a-f]{64}', scope[key])
+                   for key in ('contract_digest', 'scope_key'))
+            or (scope['final_evidence_digest'] is not None
+                and not re.fullmatch(r'[0-9a-f]{64}', scope['final_evidence_digest']))):
+        raise RuntimeError('P4 reconciliation scope invalid')
+    name = p4_final_ledger.writer_container_name(task_id)
+    _writer_absent(name)
+    source = p4_final_ledger._fixed_source(
+        'P4RunFence.java', p4_final_ledger.FENCE_DIGEST)
+    password = fence_password()
+    try:
+        fenced = p4_final_ledger._java(
+            network, name + '-fence', source,
+            [scope['run_id'], scope['scope_key'], task_id],
+            'runner', password)
+    finally:
+        password = b''
+    _writer_absent(name)
+    if fenced not in ({'status': 'FENCE_COMMITTED'},
+                      {'status': 'ALREADY_FENCED'}):
+        raise RuntimeError('P4 external fence not committed; retain UNKNOWN')
+    source = p4_final_ledger._fixed_source(
+        'P4AbsentVerifier.java', p4_final_ledger.ABSENT_DIGEST)
+    password = verifier_password()
+    try:
+        result = p4_final_ledger._java(
+            network, name + '-absent-verify', source,
+            [scope['run_id'], scope['scope_key'], task_id],
+            'verifier', password)
+    finally:
+        password = b''
+    _writer_absent(name)
+    if result != {'status': 'VERIFIED_ABSENT', 'final_rows': 0,
+                  'ledger_rows': 0, 'fenced': True, 'read_only': True}:
+        raise RuntimeError('P4 fenced absence oracle mismatch; retain UNKNOWN')
+    evidence = {**scope,
+                'verifier_image_sha256': IMAGE.removeprefix('sha256:'),
+                'verifier_program_sha256': p4_final_ledger.ABSENT_DIGEST,
+                'fence_program_sha256': p4_final_ledger.FENCE_DIGEST,
+                'fenced': True,
+                'final_rows': 0, 'ledger_rows': 0, 'read_only': True,
+                'verdict': 'VERIFIED_ABSENT',
+                'writer_container_name': name,
+                'writer_process_state': 'ABSENT',
+                'automatic_replay': False}
+    recorded = _call(bridge, 'observe', task_id, evidence)
+    fingerprint = hashlib.sha256(json.dumps(
+        evidence, sort_keys=True, separators=(',', ':'),
+        ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+    if (set(recorded) != {'status', 'task_status', 'proof_id',
+                          'evidence_digest', 'automatic_replay'}
+            or recorded['status'] != 'VERIFIED_ABSENT'
+            or recorded['task_status'] != 'UNKNOWN'
+            or str(UUID(recorded['proof_id'])) != recorded['proof_id']
+            or recorded['evidence_digest'] != fingerprint
+            or recorded['automatic_replay'] is not False):
+        raise RuntimeError('P4 fenced absence receipt mismatch')
+    return recorded

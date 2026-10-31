@@ -11,6 +11,9 @@ const crypto = require('node:crypto')
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
   page.setDefaultTimeout(12000)
   const errors = []
+  const absent = process.env.ETL_AI_BROWSER_RECONCILE_VERDICT === 'VERIFIED_ABSENT'
+  const verdict = absent ? 'VERIFIED_ABSENT' : 'VERIFIED_COMMITTED'
+  const confirmLabel = absent ? '確認未提交並以失敗結案' : '確認已提交並結案'
   page.on('pageerror', error => errors.push(error.message))
   page.on('response', response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`) })
   try {
@@ -102,7 +105,7 @@ const crypto = require('node:crypto')
         return route.fulfill({ status: 201, json: { status: 'AWAITING_EXTERNAL_PROOF' } })
       }
       return route.fulfill({ status: 200, json: phase === 'proof' ? {
-        requested: true, status: 'VERIFIED_COMMITTED', task_status: 'UNKNOWN',
+        requested: true, status: verdict, task_status: 'UNKNOWN',
         proof_id: proofId, proof_digest: proofDigest,
         proof_observed_at: new Date().toISOString() } :
       { requested: false, task_status: 'UNKNOWN' } })
@@ -112,27 +115,28 @@ const crypto = require('node:crypto')
       assert.equal(body.proof_id, proofId)
       assert.equal(body.proof_digest, proofDigest)
       assert(body.reason.length >= 10)
-      confirmationSent = true; task.status = 'SUCCEEDED'
-      await route.fulfill({ status: 200, json: { status: 'SUCCEEDED' } })
+      confirmationSent = true; task.status = absent ? 'FAILED' : 'SUCCEEDED'
+      await route.fulfill({ status: 200, json: { status: task.status } })
     })
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.getByRole('button', { name: '更新工作狀態' }).click()
     await page.getByLabel('人工核對原因（至少 10 字）').fill('失聯工作需要獨立核對外部結果。')
     await page.getByRole('button', { name: '申請人工核對' }).focus()
     await page.keyboard.press('Enter')
-    await page.getByRole('button', { name: '確認已提交並結案' }).waitFor()
+    await page.getByRole('button', { name: confirmLabel }).waitFor()
     await page.screenshot({ path: path.join(state, 'p4-reconciliation-proof-1280.png'), fullPage: true })
     await page.setViewportSize({ width: 390, height: 844 })
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'P4 reconciliation horizontal overflow')
-    await page.getByLabel('人工確認理由（至少 10 字）').fill('獨立證據確認 final 與 ledger 各一筆。')
-    await page.getByRole('button', { name: '確認已提交並結案' }).focus()
+    await page.getByLabel('人工確認理由（至少 10 字）').fill(absent ?
+      '已確認舊程序封鎖且外部資料未提交。' : '獨立證據確認 final 與 ledger 各一筆。')
+    await page.getByRole('button', { name: confirmLabel }).focus()
     await page.keyboard.press('Enter')
-    await page.getByText('試用執行已核對完成').waitFor()
+    await page.getByText(absent ? '已結束（失敗）' : '試用執行已核對完成').waitFor()
     await page.screenshot({ path: path.join(state, 'p4-reconciliation-closed-390.png'), fullPage: true })
     assert(requestSent && confirmationSent)
     assert.deepEqual(errors, [])
     console.log(JSON.stringify({ status: 'PASS', viewport: [1280, 390], keyboard: true,
       s4_missing_evidence_blocked: true, run_issuance_blocked: true,
-      reconciliation_ui: 'PASS', errors }))
+      reconciliation_ui: 'PASS', verdict, errors }))
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

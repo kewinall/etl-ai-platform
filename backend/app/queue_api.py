@@ -120,6 +120,6 @@ def confirm_p4_reconciliation(project_id: UUID, task_id: UUID,
     return service.control_command(actor, key, {
         'operation': 'confirm_p4_reconciliation', 'project_id': str(project_id),
         'task_id': str(task_id), **data.model_dump(mode='json')}, check,
-        lambda c: p4_reconciliation.confirm_committed(
+        lambda c: p4_reconciliation.confirm_result(
             c, actor, context['task'], data.proof_id,
             data.proof_digest, data.reason))
