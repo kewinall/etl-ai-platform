@@ -9,8 +9,10 @@ from uuid import UUID
 from p4_verifier_probe import IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
-WRITER_DIGEST = 'afbcf7e9c8ca481e89348302de56a6d9e4a231675a7fc014110aec54c6b5af65'
+WRITER_DIGEST = '6994739f07dfe045410163ef72128c9cccc671c6488ff8ad517bff90de8c0c23'
 VERIFIER_DIGEST = '6a51f495dc314849b272feb9476d6c0334819cb4ea00c2a253d0c7c08f60b97b'
+FENCE_DIGEST = '7f6c38f9e7fbab54cd9013c0597bc9c503bb79f88257f045ea26e1bca1accd03'
+ABSENT_DIGEST = 'b3c9cf3473dad1f74f25fe0dd00a0f55751e420b21a501f46050de951b4f2285'
 
 
 def _uuid(value):
@@ -91,7 +93,8 @@ def _java(network, name, source, args, role, password, *, test_mode=False):
         raise RuntimeError('P4 trial credential invalid')
     if test_mode and (role != 'runner' or args[-1] not in {
             'ROLLBACK_BEFORE_LEDGER', 'HOLD_GUARD_1500', 'DROP_COMMIT_ACK',
-            'HOLD_AFTER_FINAL_30S', 'WAIT_GUARD_MARKER'}):
+            'HOLD_AFTER_FINAL_30S', 'WAIT_GUARD_MARKER',
+            'WAIT_FENCE_MARKER'}):
         raise RuntimeError('P4 isolated fault request invalid')
     command = ['docker', 'run', '--rm', '-i', '--pull=never', '--name', name,
                '--network', network, '--read-only', '--user', '10001:10001',
@@ -125,9 +128,12 @@ def _java(network, name, source, args, role, password, *, test_mode=False):
         return {'status': 'PROGRAM_FAILED', 'category': category}
     try:
         output = result.stdout
-        if test_mode and args[-1] == 'WAIT_GUARD_MARKER':
+        if test_mode and args[-1] in {'WAIT_GUARD_MARKER', 'WAIT_FENCE_MARKER'}:
             lines = output.splitlines()
-            if len(lines) != 2 or lines[0] != b'P4_GUARD_WAIT_STARTED':
+            expected_marker = (b'P4_GUARD_WAIT_STARTED' if
+                               args[-1] == 'WAIT_GUARD_MARKER' else
+                               b'P4_FENCE_WAIT_STARTED')
+            if len(lines) != 2 or lines[0] != expected_marker:
                 raise RuntimeError('P4 guard wait marker absent')
             output = lines[1]
         return json.loads(output)

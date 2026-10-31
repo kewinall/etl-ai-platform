@@ -332,6 +332,11 @@ def run():
                         run_id VARCHAR(100) NOT NULL,
                         row_count INT NOT NULL);''')
                     created_physical.append('TABLE etl_ai_p4_trial.batch_ledger')
+                    admin('''CREATE TABLE etl_ai_p4_trial.fenced_runs (
+                        run_id VARCHAR(100) NOT NULL PRIMARY KEY ENABLED,
+                        scope_key VARCHAR(64) NOT NULL,
+                        task_id VARCHAR(100) NOT NULL);''')
+                    created_physical.append('TABLE etl_ai_p4_trial.fenced_runs')
                     admin('''GRANT USAGE ON SCHEMA synthetic TO
                         etl_ai_p0_runner,etl_ai_p0_verifier;
                         GRANT SELECT,INSERT ON synthetic.copied TO etl_ai_p0_runner;
@@ -341,6 +346,10 @@ def run():
                         GRANT SELECT,INSERT ON etl_ai_p4_trial.batch_ledger
                             TO etl_ai_p0_runner;
                         GRANT SELECT ON etl_ai_p4_trial.batch_ledger
+                            TO etl_ai_p0_verifier;
+                        GRANT SELECT,INSERT ON etl_ai_p4_trial.fenced_runs
+                            TO etl_ai_p0_runner;
+                        GRANT SELECT ON etl_ai_p4_trial.fenced_runs
                             TO etl_ai_p0_verifier;''')
                     time.sleep(11)  # prove the controller heartbeat before the final Hop gate
                     pulse()
@@ -593,6 +602,79 @@ def run():
                         'old_scope': old_scope_conflict,
                         'new_scope': new_committed}), file=sys.stderr)
                     raise RuntimeError('P4 T09 physical stale transaction oracle failed')
+                absent_run, absent_scope = str(uuid4()), 'b' * 64
+                absent_task = str(uuid4())
+                absent_old = worker + '-absent-old'
+                absent_fencer = worker + '-absent-fencer'
+                fence_source = p4_final_ledger._fixed_source(
+                    'P4RunFence.java', p4_final_ledger.FENCE_DIGEST)
+                absent_source = p4_final_ledger._fixed_source(
+                    'P4AbsentVerifier.java', p4_final_ledger.ABSENT_DIGEST)
+
+                def fenced_call(name, source, args, role, *, test_mode=False):
+                    secret = credential(role)
+                    try:
+                        return p4_final_ledger._java(
+                            vnet, name, source, args, role, secret,
+                            test_mode=test_mode)
+                    finally:
+                        secret = b''
+
+                absent_args = [absent_run, absent_scope, absent_task]
+                before_fence = fenced_call(
+                    worker, absent_source, absent_args, 'verifier')
+                if before_fence.get('status') != 'PROGRAM_FAILED':
+                    raise RuntimeError('P4 unfenced zero rows accepted as absence')
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    old_absent_future = pool.submit(
+                        fenced_call, absent_old, writer_source,
+                        [absent_run, absent_scope, contract['staging_table'],
+                         'HOLD_AFTER_FINAL_30S'], 'runner', test_mode=True)
+                    try:
+                        wait_log(absent_old, 'P4_HOLD_AFTER_FINAL_STARTED')
+                        fence_future = pool.submit(
+                            fenced_call, absent_fencer, fence_source,
+                            absent_args + ['WAIT_FENCE_MARKER'], 'runner',
+                            test_mode=True)
+                        wait_log(absent_fencer, 'P4_FENCE_WAIT_STARTED')
+                        time.sleep(1.5)
+                        if fence_future.done():
+                            raise RuntimeError('P4 absence fence bypassed live writer')
+                    finally:
+                        subprocess.run(['docker', 'stop', '--time', '1', absent_old],
+                                       capture_output=True, check=False)
+                    old_absent = old_absent_future.result(timeout=30)
+                    fence_result = fence_future.result(timeout=30)
+                repeated_fence = fenced_call(
+                    worker, fence_source, absent_args, 'runner')
+                mismatched_fence = fenced_call(
+                    worker, fence_source,
+                    [absent_run, 'a' * 64, absent_task], 'runner')
+                retry_fenced = fenced_call(
+                    worker, writer_source,
+                    [absent_run, absent_scope, contract['staging_table']],
+                    'runner')
+                verified_absent = fenced_call(
+                    worker, absent_source, absent_args, 'verifier')
+                if (old_absent.get('status') != 'PROGRAM_FAILED' or
+                        fence_result != {'status': 'FENCE_COMMITTED'} or
+                        repeated_fence != {'status': 'ALREADY_FENCED'} or
+                        mismatched_fence.get('status') != 'PROGRAM_FAILED' or
+                        retry_fenced != {'status': 'FENCED'} or
+                        verified_absent != {
+                            'status': 'VERIFIED_ABSENT', 'final_rows': 0,
+                            'ledger_rows': 0, 'fenced': True,
+                            'read_only': True} or
+                        admin('SELECT COUNT(*) FROM synthetic.copied;') != '4' or
+                        admin('SELECT COUNT(*) FROM etl_ai_p4_trial.batch_ledger;') != '4' or
+                        admin('SELECT COUNT(*) FROM etl_ai_p4_trial.fenced_runs;') != '1' or
+                        p0_final_counts() != baseline):
+                    print('P4_ABSENT_DIAGNOSTIC|' + json.dumps({
+                        'old': old_absent, 'fence': fence_result,
+                        'repeat': repeated_fence, 'mismatch': mismatched_fence,
+                        'retry': retry_fenced, 'verifier': verified_absent}),
+                        file=sys.stderr)
+                    raise RuntimeError('P4 physical absence fence oracle failed')
                 fixture_process.stdin.write(json.dumps({
                     'command': 'done',
                     'task_id': bridge.claimed['id'],
@@ -678,6 +760,8 @@ def run():
                         't09_reobserved_committed': 'PASS',
                         't09_human_confirmed': 'PASS',
                         't09_slot_released_after_proof': 'PASS',
+                        't09_physical_absent_fence': 'PASS',
+                        't09_stale_run_retry_fenced': 'PASS',
                         'final_write': True, 'external_result': 'UNKNOWN',
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}
@@ -686,7 +770,8 @@ def run():
                 watcher.join(timeout=3)
                 for name in (worker, worker + '-race-0', worker + '-race-1',
                              worker + '-ack-proxy', worker + '-stale-old',
-                             worker + '-stale-new'):
+                             worker + '-stale-new', worker + '-absent-old',
+                             worker + '-absent-fencer'):
                     subprocess.run(['docker', 'stop', '--time', '1', name],
                                    capture_output=True, check=False)
                 if lab_started and inspect()['State']['Running'] and created_table:

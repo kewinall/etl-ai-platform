@@ -12,6 +12,7 @@ import java.util.UUID;
 /** Fixed synthetic-only final/ledger writer. A caller must reserve and gate first. */
 class P4FinalWriter {
     private static final String GUARD = "etl_ai_p4_trial.write_guard";
+    private static final String FENCES = "etl_ai_p4_trial.fenced_runs";
     private static final String LEDGER = "etl_ai_p4_trial.batch_ledger";
     private static final String FINAL = "synthetic.copied";
 
@@ -69,6 +70,20 @@ class P4FinalWriter {
                     guardExists.setQueryTimeout(20);
                     try (ResultSet rows = guardExists.executeQuery()) {
                         require(rows.next() && rows.getLong(1) == 1);
+                    }
+                }
+                phase = "fence_check";
+                try (PreparedStatement fenced = connection.prepareStatement(
+                        "SELECT COUNT(*) FROM " + FENCES + " WHERE run_id=?")) {
+                    fenced.setQueryTimeout(20);
+                    fenced.setString(1, run);
+                    try (ResultSet rows = fenced.executeQuery()) {
+                        require(rows.next());
+                        if (rows.getLong(1) != 0) {
+                            connection.rollback();
+                            System.out.println("{\"status\":\"FENCED\"}");
+                            return;
+                        }
                     }
                 }
                 if (hold) Thread.sleep(1500);
