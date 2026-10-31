@@ -39,6 +39,7 @@ backend-test:
     - python scripts/test_p4_runtime_secrets.py
     - python scripts/test_p4_runtime_schema.py
     - python scripts/test_p4_vertica_backup.py
+    - python scripts/test_p4_vertica_restore_check.py
 
 image-build:
   stage: build
