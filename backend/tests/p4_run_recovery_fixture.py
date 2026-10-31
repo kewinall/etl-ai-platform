@@ -3,34 +3,31 @@ import json
 import os
 import secrets
 import sys
-import tarfile
 import tempfile
-import threading
 from pathlib import Path
 from uuid import uuid4
 
 import psycopg
-from app import p4_staging_attempt, p4_worker_bridge, p4_write_intent, queue
+from app import p4_staging_attempt, p4_write_intent, queue
 from app.db import connect
 from app.identity import bootstrap_token
 from app.migrate import migrate
 from psycopg.conninfo import make_conninfo
 from test_auth import ORIGIN, activate, client, create_user, sign_in
 from test_execution_runs import setup_run
-from test_p4_activation import gate
 from test_reviews import SPEC
 
 mode = sys.argv[1]
-assert mode in {'seed', 'verify', 'serve'}
+assert mode in {'seed', 'verify', 'serve-controller'}
 original = os.environ['ETL_AI_DATABASE_URL']
-if mode in {'seed', 'serve'}:
+if mode in {'seed', 'serve', 'serve-controller'}:
     with psycopg.connect(original) as conn:
         conn.execute('CREATE SCHEMA p4_run_recovery')
 os.environ['ETL_AI_DATABASE_URL'] = make_conninfo(
     original, options='-csearch_path=p4_run_recovery')
 migrate()
 
-if mode in {'seed', 'serve'}:
+if mode in {'seed', 'serve', 'serve-controller'}:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         key = root / 'identity-key'
@@ -73,85 +70,31 @@ if mode in {'seed', 'serve'}:
             'environment_id': run['environment_id'], 'kind': 'HOP',
             'purpose': 'EXECUTE', 'run_id': run['id']})
         assert response.status_code == 201, response.text
-        claimed = queue.claim('HOP', uuid4(), 'P4_EXECUTION')
-        assert claimed and str(claimed['id']) == response.json()['id']
-        os.environ['ETL_AI_P4_WRITE_INTENT'] = 'enabled'
-        intent = p4_write_intent.begin_write(claimed['id'],claimed['worker_id'],
-                                             claimed['epoch'],claimed['lease_token'])
-        assert intent['grant_consumed'] and intent['external_result'] == 'UNKNOWN'
-        os.environ['ETL_AI_P4_STAGING_PREPARE'] = 'enabled'
-        bundle = p4_staging_attempt.prepare_once(claimed['id'], claimed['worker_id'],
-                                                 claimed['epoch'], claimed['lease_token'])
-        assert bundle['intent_id'] == intent['intent_id']
-        if mode == 'serve':
-            target = Path(os.environ['ETL_AI_ARTIFACT_ROOT']) / 'p4-bound-api.tar'
-            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(descriptor, 'wb') as output, tarfile.open(
-                    fileobj=output, mode='w') as archive:
-                for name, content in p4_worker_bridge.bundle_members(bundle):
-                    p4_worker_bridge._add(archive, name, content)
-            assert claimed['lease_token'].encode() not in target.read_bytes()
-            ready = {'run_id': run['id'], 'task_id': str(claimed['id']),
-                     'worker_id': str(claimed['worker_id']), 'epoch': claimed['epoch'],
-                     'intent_id': intent['intent_id'],
-                     'staging_manifest_digest': bundle['manifest']['manifest_digest'],
-                     'bound_hpl_sha256': bundle['manifest']['bound_hpl_sha256'],
-                     'staging_table': bundle['manifest']['staging_table'],
-                     'staging_columns': bundle['manifest']['staging_columns'],
-                     'source_rows': [item['source_row_count'] for item in
-                                     bundle['manifest']['source_bindings']]}
-            stop = threading.Event()
-            lost = threading.Event()
-            pulses = [0]
-
-            def heartbeat():
-                while not stop.wait(10):
-                    try:
-                        queue.worker_update(claimed['id'], claimed['worker_id'],
-                                            claimed['epoch'], claimed['lease_token'])
-                        pulses[0] += 1
-                    except Exception:  # noqa: BLE001 - any heartbeat failure fences this test
-                        lost.set()
-                        return
-
-            watcher = threading.Thread(target=heartbeat, daemon=True)
-            watcher.start()
-            print(json.dumps({'ready': ready}), flush=True)
-            while True:
-                action = sys.stdin.readline().strip()
-                if action == 'gate':
-                    query = gate.task_binding_sql(
-                        str(claimed['id']), str(claimed['worker_id']),
-                        claimed['epoch'], claimed['lease_token'],
-                        phase='STAGING_STARTED')
-                    with connect() as conn:
-                        result = conn.execute(query).fetchone()
-                    binding = result['json_build_object'] if result else None
-                    passed = bool(binding and
-                                  binding['run_id'] == run['id'] and
-                                  binding['staging_manifest_digest'] ==
-                                  bundle['manifest']['manifest_digest'] and
-                                  binding['bound_hpl_sha256'] ==
-                                  bundle['manifest']['bound_hpl_sha256'])
-                    print(json.dumps({'started_gate': 'PASS' if passed else 'DENIED'}),
-                          flush=True)
-                elif action == 'done' or not action:
-                    break
-                else:
-                    raise RuntimeError('unknown fixture control action')
-            stop.set()
-            watcher.join(timeout=3)
-            with connect() as conn:
-                task_state = conn.execute('''SELECT status,heartbeat_at>now()-interval
-                    '20 seconds' AS fresh FROM queue_tasks WHERE id=%s''',
-                    (claimed['id'],)).fetchone()
-            print(json.dumps({'heartbeat_ok': not lost.is_set() and
-                              task_state == {'status': 'RUNNING', 'fresh': True},
-                              'heartbeat_count': pulses[0]}),
-                  flush=True)
-        operator.close()
-        owner.close()
-        platform.close()
+        if mode == 'serve-controller':
+            print(json.dumps({'ready': {
+                'run_id': run['id'], 'task_id': response.json()['id'],
+                'database_url': os.environ['ETL_AI_DATABASE_URL'],
+                'artifact_root': os.environ['ETL_AI_ARTIFACT_ROOT'],
+                'identity_key_file': str(key)}}), flush=True)
+            if sys.stdin.readline().strip() != 'done':
+                raise RuntimeError('controller fixture not completed')
+            operator.close()
+            owner.close()
+            platform.close()
+        else:
+            claimed = queue.claim('HOP', uuid4(), 'P4_EXECUTION')
+            assert claimed and str(claimed['id']) == response.json()['id']
+            os.environ['ETL_AI_P4_WRITE_INTENT'] = 'enabled'
+            intent = p4_write_intent.begin_write(claimed['id'],claimed['worker_id'],
+                                                 claimed['epoch'],claimed['lease_token'])
+            assert intent['grant_consumed'] and intent['external_result'] == 'UNKNOWN'
+            os.environ['ETL_AI_P4_STAGING_PREPARE'] = 'enabled'
+            bundle = p4_staging_attempt.prepare_once(claimed['id'], claimed['worker_id'],
+                                                     claimed['epoch'], claimed['lease_token'])
+            assert bundle['intent_id'] == intent['intent_id']
+            operator.close()
+            owner.close()
+            platform.close()
 
 with connect() as conn:
     rows = conn.execute('''SELECT r.id,r.project_id,r.fingerprint,g.state,g.expires_at,

@@ -16,7 +16,8 @@ import threading
 import time
 from pathlib import Path
 
-from p4_bound_bundle import read_archive
+import p4_execution_gate as gate_sql
+import p4_host_controller as host_controller
 from p4_verifier_probe import FLOOR_KIB, IMAGE, LAB, inspect, memory_kib
 from test_p4_staging_vertica import admin, command, credential, p0_final_counts
 
@@ -97,6 +98,48 @@ def verify(network, table, worker):
     return outcome
 
 
+class FixtureBridge(host_controller.DockerBridge):
+    """Run the production bridge inside the independent test API container."""
+
+    def __init__(self, container, ready):
+        self.container = container
+        self.ready = ready
+
+    def _command_prefix(self):
+        return ['docker', 'exec', '-i',
+                '-e', 'ETL_AI_DATABASE_URL=' + self.ready['database_url'],
+                '-e', 'ETL_AI_IDENTITY_KEY_FILE=' + self.ready['identity_key_file'],
+                self.container]
+
+
+class FixtureGate:
+    """Apply the same lease/approval SQL to the isolated PostgreSQL schema."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def _binding(self, task_id, worker_id, epoch, lease, phase):
+        query = gate_sql.task_binding_sql(task_id, worker_id, epoch, lease, phase)
+        result = command(['docker', 'exec',
+                          '-e', 'PGOPTIONS=-csearch_path=p4_run_recovery',
+                          self.db, 'psql', '-X', '-q', '-A', '-t', '-v',
+                          'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'etl_ai_test',
+                          '-c', query], timeout=20)
+        if not result.stdout.strip():
+            raise RuntimeError('isolated P4 task gate denied')
+        return json.loads(result.stdout)
+
+    def check_task(self, task_id, worker_id, epoch, lease):
+        return {'result': 'P4_TASK_BOUND_CHECK_PASS',
+                'write_authorized': False,
+                **self._binding(task_id, worker_id, epoch, lease, 'ISSUED')}
+
+    def check_started_task(self, task_id, worker_id, epoch, lease):
+        return {'result': 'P4_STAGING_BOUND_CHECK_PASS',
+                'write_authorized': False,
+                **self._binding(task_id, worker_id, epoch, lease, 'STAGING_STARTED')}
+
+
 def run():
     state = inspect()
     if (state['State']['Running'] or state['HostConfig']['Memory'] != 8 * 1024**3
@@ -113,6 +156,7 @@ def run():
     lab_started = lab_connected = False
     fixture_process = None
     table = None
+    created_table = False
     stop_watch = threading.Event()
     violation = threading.Event()
     minimum = memory_kib()
@@ -157,26 +201,16 @@ def run():
                 '-v', f'{ROOT / "scripts"}:/work/scripts:ro,z',
                 '-e', 'ETL_AI_DATABASE_URL=postgresql://postgres@db/etl_ai_test',
                 '-e', 'ETL_AI_ARTIFACT_ROOT=/tmp/artifacts',
-                test_image, 'python', 'tests/p4_run_recovery_fixture.py', 'serve'],
+                '-e', 'ETL_AI_P4_RUN_ISSUANCE=enabled',
+                '-e', 'ETL_AI_P4_QUEUE_BINDING=enabled',
+                '-e', 'ETL_AI_P4_WORKER_ENABLED=enabled',
+                '-e', 'ETL_AI_P4_WRITE_INTENT=enabled',
+                '-e', 'ETL_AI_P4_STAGING_PREPARE=enabled',
+                test_image, 'python', 'tests/p4_run_recovery_fixture.py',
+                'serve-controller'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, bufsize=1)
             ready = line(fixture_process, 180)['ready']
-            scope = {key: ready[key] for key in ('run_id', 'task_id', 'epoch',
-                                                'staging_manifest_digest',
-                                                'bound_hpl_sha256')}
-            envelope, members = read_archive((root / 'p4-bound-api.tar').read_bytes(),
-                                             **scope)
-            if (envelope['intent_id'] != ready['intent_id']
-                    or ready['source_rows'] != [1]
-                    or envelope['manifest']['staging_table'] != ready['staging_table']):
-                raise RuntimeError('API Run sealed bundle scope mismatch')
-            folder = root / 'worker-bundle'
-            folder.mkdir(mode=0o700)
-            for name, content in members.items():
-                target = folder / name
-                descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(descriptor, 'wb') as output:
-                    output.write(content)
             if memory_kib() < 7 * 1024 * 1024:
                 raise RuntimeError('host reserve below Vertica startup gate')
             command(['docker', 'update', '--memory', '6g', '--memory-swap', '6g', LAB])
@@ -199,45 +233,82 @@ def run():
             watcher.start()
             try:
                 baseline = p0_final_counts()
-                table = ready['staging_table']
-                columns = ','.join(item['staging_column'] + ' VARCHAR(4000)'
-                                   for item in ready['staging_columns'])
-                admin('CREATE SCHEMA IF NOT EXISTS etl_ai_p4_trial;\n'
-                      'GRANT USAGE ON SCHEMA etl_ai_p4_trial TO '
-                      'etl_ai_p0_runner, etl_ai_p0_verifier;')
-                admin(f'CREATE TABLE etl_ai_p4_trial.{table} ({columns});\n'
-                      f'GRANT SELECT, INSERT ON etl_ai_p4_trial.{table} TO etl_ai_p0_runner;\n'
-                      f'GRANT SELECT ON etl_ai_p4_trial.{table} TO etl_ai_p0_verifier;')
-                fixture_process.stdin.write('gate\n')
-                fixture_process.stdin.flush()
-                if line(fixture_process, 20) != {'started_gate': 'PASS'}:
-                    raise RuntimeError('API Run started gate denied before Hop')
-                hop = run_hop(vnet, folder, scope, worker)
-                if violation.is_set():
-                    raise RuntimeError('3 GiB memory floor breached')
-                checked = verify(vnet, table, worker)
-                if (hop['hop_output_rows'] != checked['staging_rows']
-                        or p0_final_counts() != baseline):
-                    raise RuntimeError('verifier rows or P0 final baseline changed')
+                bridge = FixtureBridge(fixture, ready)
+                gate = FixtureGate(db)
+                observed = {}
+
+                def provision(scope, envelope, members, pulse):
+                    nonlocal table, created_table
+                    pulse()
+                    manifest = envelope['manifest']
+                    if (scope['run_id'] != ready['run_id'] or
+                            scope['task_id'] != ready['task_id'] or
+                            [item['source_row_count'] for item in
+                             manifest['source_bindings']] != [1]):
+                        raise RuntimeError('API Run source or task scope mismatch')
+                    table = manifest['staging_table']
+                    folder = root / 'worker-bundle'
+                    folder.mkdir(mode=0o700)
+                    for name, content in members.items():
+                        target = folder / name
+                        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT |
+                                             os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                        with os.fdopen(descriptor, 'wb') as output:
+                            output.write(content)
+                    columns = ','.join(item['staging_column'] + ' VARCHAR(4000)'
+                                       for item in manifest['staging_columns'])
+                    admin('CREATE SCHEMA IF NOT EXISTS etl_ai_p4_trial;\n'
+                          'GRANT USAGE ON SCHEMA etl_ai_p4_trial TO '
+                          'etl_ai_p0_runner, etl_ai_p0_verifier;')
+                    admin(f'CREATE TABLE etl_ai_p4_trial.{table} ({columns});')
+                    created_table = True
+                    admin(f'GRANT SELECT, INSERT ON etl_ai_p4_trial.{table} TO etl_ai_p0_runner;\n'
+                          f'GRANT SELECT ON etl_ai_p4_trial.{table} TO etl_ai_p0_verifier;')
+                    time.sleep(11)  # prove the controller heartbeat before the final Hop gate
+                    pulse()
+
+                def stage(scope, _envelope, _members, pulse):
+                    pulse()
+                    hop = run_hop(vnet, root / 'worker-bundle', scope, worker)
+                    pulse()
+                    if violation.is_set():
+                        raise RuntimeError('3 GiB memory floor breached')
+                    checked = verify(vnet, table, worker)
+                    pulse()
+                    if (hop['hop_output_rows'] != checked['staging_rows'] or
+                            p0_final_counts() != baseline):
+                        raise RuntimeError('verifier rows or P0 final baseline changed')
+                    observed.update(checked)
+                    return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
+                            'epoch': scope['epoch'], 'final_write': False,
+                            'independent_verification': checked['value_oracle']}
+
+                result = host_controller.run_one(bridge, gate, provision, stage)
+                if (not result['claimed'] or result['run_id'] != ready['run_id'] or
+                        result['heartbeat_count'] < 1 or
+                        result['independent_verification'] != 'PASS'):
+                    raise RuntimeError('API Run host controller result rejected')
                 fixture_process.stdin.write('done\n')
                 fixture_process.stdin.flush()
-                pulse = line(fixture_process, 20)
-                if pulse.get('heartbeat_ok') is not True or pulse.get('heartbeat_count', 0) < 1:
-                    raise RuntimeError('API Run heartbeat failed during Hop')
+                recovery = line(fixture_process, 20)
+                if (recovery.get('grant_state') != 'CONSUMED' or
+                        recovery.get('run_id') != ready['run_id'] or
+                        recovery.get('task_id') != ready['task_id']):
+                    raise RuntimeError('API Run persistent intent/attempt readback failed')
                 fixture_process.wait(timeout=30)
                 if fixture_process.returncode != 0:
                     raise RuntimeError('API Run fixture failed after Hop')
                 return {'status': 'PASS', 'run_id': ready['run_id'],
                         'task_id': ready['task_id'], 'grant': 'CONSUMED',
-                        'staging_rows': checked['staging_rows'],
-                        'value_oracle': checked['value_oracle'],
-                        'heartbeat_10s': pulse['heartbeat_count'], 'final_write': False,
+                        'staging_rows': observed['staging_rows'],
+                        'value_oracle': observed['value_oracle'],
+                        'heartbeat_10s': result['heartbeat_count'], 'final_write': False,
                         'p0_final_and_ledger_unchanged': True,
                         'minimum_available_gib': round(minimum / 1024**2, 2)}
             finally:
                 stop_watch.set()
                 watcher.join(timeout=3)
-                if lab_started and inspect()['State']['Running'] and table:
+                if lab_started and inspect()['State']['Running'] and created_table:
                     admin(f'DROP TABLE etl_ai_p4_trial.{table};')
                     count = admin("SELECT COUNT(*) FROM v_catalog.tables WHERE "
                                   "table_schema='etl_ai_p4_trial' AND "
