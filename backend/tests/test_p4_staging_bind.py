@@ -1,14 +1,18 @@
+import importlib.util
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
+from app import p4_worker_bridge
 from app.contracts import DomainError, digest
 from app.p3_fixed_drafts import fixed_append_draft
 from app.p4_staging_bind import (
+    RUNTIME_STAGING_SCHEMA,
     STAGING_CONNECTION,
     STAGING_SCHEMA,
     _xlsx_dimension,
@@ -16,6 +20,12 @@ from app.p4_staging_bind import (
 )
 from test_hop_left_join_template import prepared as join_prepared
 from test_hop_linear_renderer import csv_chain, xlsx_chain
+
+spec = importlib.util.spec_from_file_location(
+    'p4_bound_bundle', Path(__file__).resolve().parents[2] / 'scripts/p4_bound_bundle.py')
+assert spec and spec.loader
+bundle_guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bundle_guard)
 
 
 @pytest.mark.parametrize('scenario', [csv_chain, xlsx_chain, join_prepared])
@@ -72,6 +82,51 @@ def test_staging_bind_rejects_changed_candidate_source_and_plan():
     with pytest.raises(DomainError) as error:
         bind_staging(plan, sources, candidate, manifest, 'not-a-uuid')
     assert error.value.code == 'P4_RUN_ID_INVALID'
+
+
+def test_runtime_staging_binding_pins_fixed_schema_and_digest():
+    plan, source = csv_chain()
+    sources = {plan['nodes'][0]['id']: source}
+    candidate, manifest = fixed_append_draft(plan, sources)
+    run_id = uuid4()
+    hpl, bound = bind_staging(plan, sources, candidate, manifest, run_id,
+                              staging_schema=RUNTIME_STAGING_SCHEMA)
+    output = next(item for item in ET.fromstring(hpl).findall('transform')
+                  if item.findtext('type') == 'TableOutput')
+    assert output.findtext('schema') == bound['staging_schema'] == RUNTIME_STAGING_SCHEMA
+    assert output.findtext('table') == bound['staging_table'] == 'stg_' + run_id.hex
+    assert bound['manifest_digest'] == digest({
+        key: value for key, value in bound.items() if key != 'manifest_digest'})
+    for invalid in ('public', 'etl_ai_p4_trial; DROP SCHEMA public', [], None):
+        with pytest.raises(DomainError) as error:
+            bind_staging(plan, sources, candidate, manifest, run_id,
+                          staging_schema=invalid)
+        assert error.value.code == 'P4_STAGING_SCHEMA_INVALID'
+
+
+def test_runtime_bundle_requires_explicit_destination_at_both_boundaries():
+    plan, source = csv_chain()
+    sources = {plan['nodes'][0]['id']: source}
+    candidate, candidate_manifest = fixed_append_draft(plan, sources)
+    run_id, task_id, intent_id = (uuid4() for _ in range(3))
+    hpl, manifest = bind_staging(
+        plan, sources, candidate, candidate_manifest, run_id,
+        staging_schema=RUNTIME_STAGING_SCHEMA)
+    prepared = {'run_id': str(run_id), 'task_id': str(task_id),
+                'intent_id': str(intent_id), 'epoch': 1, 'hpl': hpl,
+                'manifest': manifest, 'sources': sources}
+    members = dict(p4_worker_bridge.bundle_members(prepared))
+    scope = {'run_id': str(run_id), 'task_id': str(task_id), 'epoch': 1,
+             'staging_manifest_digest': manifest['manifest_digest'],
+             'bound_hpl_sha256': manifest['bound_hpl_sha256']}
+    assert bundle_guard.validate_members(
+        members, **scope, staging_schema=RUNTIME_STAGING_SCHEMA)['manifest'] == manifest
+    with pytest.raises(ValueError, match='manifest integrity or destination'):
+        bundle_guard.validate_members(members, **scope)
+    for invalid in ('public', [], None):
+        with pytest.raises(ValueError, match='staging schema not fixed'):
+            bundle_guard.validate_members(members, **scope,
+                                          staging_schema=invalid)
 
 
 def test_xlsx_dimension_required_for_sax_poi():

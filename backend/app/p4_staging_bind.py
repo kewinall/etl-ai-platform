@@ -17,6 +17,8 @@ from app.source_xlsx import NS, package_check, workbook
 
 STAGING_CONNECTION = 'p4_staging'
 STAGING_SCHEMA = 'etl_ai_p4_trial'
+RUNTIME_STAGING_SCHEMA = 'etl_ai_p4_stage'
+ALLOWED_STAGING_SCHEMAS = frozenset({STAGING_SCHEMA, RUNTIME_STAGING_SCHEMA})
 _SOURCE_KINDS = {'SOURCE_CSV', 'SOURCE_XLSX'}
 
 
@@ -101,10 +103,14 @@ def _column_name(index: int) -> str:
 
 
 def bind_staging(plan: dict, sources: dict[str, bytes], candidate_hpl: bytes,
-                 candidate_manifest: dict, run_id: UUID):
+                 candidate_manifest: dict, run_id: UUID, *,
+                 staging_schema: str = STAGING_SCHEMA):
     """Return a staging-only HPL after rerendering every approved input."""
     if not isinstance(run_id, UUID) or run_id.version not in {1, 4, 7}:
         raise DomainError(422, 'P4_RUN_ID_INVALID', 'Run 識別不正確。')
+    if not isinstance(staging_schema, str) or staging_schema not in ALLOWED_STAGING_SCHEMAS:
+        raise DomainError(422, 'P4_STAGING_SCHEMA_INVALID',
+                          'staging 目的地不在固定範圍。')
     expected_hpl, expected_manifest = fixed_append_draft(plan, sources)
     if candidate_hpl != expected_hpl or candidate_manifest != expected_manifest:
         raise DomainError(409, 'P4_CANDIDATE_INTEGRITY',
@@ -139,7 +145,7 @@ def bind_staging(plan: dict, sources: dict[str, bytes], candidate_hpl: bytes,
     output = outputs[0]
     for name, before, after in (
             ('connection', _CONNECTION, STAGING_CONNECTION),
-            ('schema', _SCHEMA, STAGING_SCHEMA),
+            ('schema', _SCHEMA, staging_schema),
             ('table', _TABLE, stage_table)):
         item = output.find(name)
         if item is None or item.text != before:
@@ -161,7 +167,7 @@ def bind_staging(plan: dict, sources: dict[str, bytes], candidate_hpl: bytes,
     bound_hpl = ET.tostring(root, encoding='utf-8', xml_declaration=True)
     body = {'kind': 'P4_STAGING_ONLY', 'run_id': str(run_id),
             'staging_connection': STAGING_CONNECTION,
-            'staging_schema': STAGING_SCHEMA, 'staging_table': stage_table,
+            'staging_schema': staging_schema, 'staging_table': stage_table,
             'candidate_hpl_sha256': candidate_manifest['hpl_sha256'],
             'candidate_manifest_digest': candidate_manifest['manifest_digest'],
             'bound_hpl_sha256': sha256(bound_hpl).hexdigest(),

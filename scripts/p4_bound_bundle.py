@@ -16,6 +16,8 @@ MAX_SOURCE = 32 * 1024 * 1024
 MAX_ARCHIVE = 70 * 1024 * 1024
 MAX_HPL = 2 * 1024 * 1024
 STAGING_SCHEMA = 'etl_ai_p4_trial'
+RUNTIME_STAGING_SCHEMA = 'etl_ai_p4_stage'
+ALLOWED_STAGING_SCHEMAS = frozenset({STAGING_SCHEMA, RUNTIME_STAGING_SCHEMA})
 
 
 def _reject(reason):
@@ -39,10 +41,13 @@ def _identity(value):
 
 
 def validate_members(members, *, run_id, task_id, epoch,
-                     staging_manifest_digest, bound_hpl_sha256):
+                     staging_manifest_digest, bound_hpl_sha256,
+                     staging_schema=STAGING_SCHEMA):
     """Return checked envelope and members; no file is executed or extracted."""
     if not isinstance(epoch, int) or epoch < 1:
         _reject('invalid epoch')
+    if not isinstance(staging_schema, str) or staging_schema not in ALLOWED_STAGING_SCHEMAS:
+        _reject('staging schema not fixed')
     run = _identity(run_id)
     _identity(task_id)
     if set(members) not in ({'bundle.json', 'bound.hpl', 'source-01'},
@@ -71,7 +76,7 @@ def validate_members(members, *, run_id, task_id, epoch,
             or manifest.get('bound_hpl_sha256') != bound_hpl_sha256
             or manifest.get('run_id') != run_id
             or manifest.get('staging_connection') != 'p4_staging'
-            or manifest.get('staging_schema') != STAGING_SCHEMA
+            or manifest.get('staging_schema') != staging_schema
             or manifest.get('staging_table') != expected_table
             or manifest.get('staging_only') is not True
             or manifest.get('final_write_authorized') is not False
@@ -108,7 +113,7 @@ def validate_members(members, *, run_id, task_id, epoch,
     outputs = [item for item in root.findall('transform')
                if item.findtext('type') == 'TableOutput']
     if (len(outputs) != 1 or outputs[0].findtext('connection') != 'p4_staging'
-            or outputs[0].findtext('schema') != STAGING_SCHEMA
+            or outputs[0].findtext('schema') != staging_schema
             or outputs[0].findtext('table') != expected_table
             or outputs[0].findtext('truncate') != 'N'
             or outputs[0].findtext('ignore_errors') != 'N'):
@@ -123,7 +128,8 @@ def validate_members(members, *, run_id, task_id, epoch,
 
 
 def read_archive(raw, *, run_id, task_id, epoch,
-                 staging_manifest_digest, bound_hpl_sha256):
+                 staging_manifest_digest, bound_hpl_sha256,
+                 staging_schema=STAGING_SCHEMA):
     """Read only fixed regular tar members, without tar extraction."""
     if not isinstance(raw, bytes) or len(raw) > MAX_ARCHIVE:
         _reject('archive oversized')
@@ -142,11 +148,13 @@ def read_archive(raw, *, run_id, task_id, epoch,
     return validate_members(members, run_id=run_id, task_id=task_id,
                             epoch=epoch,
                             staging_manifest_digest=staging_manifest_digest,
-                            bound_hpl_sha256=bound_hpl_sha256), members
+                            bound_hpl_sha256=bound_hpl_sha256,
+                            staging_schema=staging_schema), members
 
 
 def read_directory(path, *, run_id, task_id, epoch,
-                   staging_manifest_digest, bound_hpl_sha256):
+                   staging_manifest_digest, bound_hpl_sha256,
+                   staging_schema=STAGING_SCHEMA):
     """Recheck files inside the isolated worker after host transfer."""
     root = Path(path)
     names = {item.name for item in root.iterdir()}
@@ -165,4 +173,5 @@ def read_directory(path, *, run_id, task_id, epoch,
     return validate_members(members, run_id=run_id, task_id=task_id,
                             epoch=epoch,
                             staging_manifest_digest=staging_manifest_digest,
-                            bound_hpl_sha256=bound_hpl_sha256)
+                            bound_hpl_sha256=bound_hpl_sha256,
+                            staging_schema=staging_schema)
