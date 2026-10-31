@@ -39,8 +39,8 @@ def execute_grant(project_id, environment_id, actor_id):
     return result.stdout.strip() == 't'
 
 
-def task_binding(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
-    """Derive scope and actor from one live P4 task; never accept actor from CLI."""
+def task_binding_sql(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
+    """Build the exact lease, approval and immutable-attempt eligibility query."""
     if phase not in {'ISSUED', 'STAGING_STARTED'}:
         raise RuntimeError('invalid P4 task phase')
     task_id, worker_id = map(credentials.identity, (task_id, worker_id))
@@ -49,12 +49,6 @@ def task_binding(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
     if not isinstance(lease_token, str) or not 32 <= len(lease_token) <= 256 or '\n' in lease_token:
         raise RuntimeError('invalid task lease')
     lease_digest = hashlib.sha256(lease_token.encode()).hexdigest()
-    root = Path(__file__).resolve().parents[1]
-    db_id = subprocess.run(
-        ['docker', 'compose', '-p', 'etl-ai-trial', '-f', str(root / 'compose.yaml'),
-         'ps', '-q', 'db'], check=True, capture_output=True, text=True).stdout.strip()
-    if not db_id:
-        raise RuntimeError('trial database unavailable')
     started_joins = ("JOIN execution_write_intents w ON w.run_id=r.id "
                      "AND w.task_id=t.id AND w.epoch=t.epoch AND w.worker_id=t.worker_id "
                      "JOIN execution_publication_plans p ON p.intent_id=w.id "
@@ -106,6 +100,19 @@ def task_binding(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
              "' AND t.kind='HOP' AND t.purpose='P4_EXECUTION' "
              "AND t.status='RUNNING' AND t.connection_id IS NOT NULL "
              "AND t.heartbeat_at>now()-interval '20 seconds'")
+    return query
+
+
+def task_binding(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
+    """Derive scope and actor from one live P4 task; never accept actor from CLI."""
+    query = task_binding_sql(task_id, worker_id, epoch, lease_token, phase)
+    task_id = credentials.identity(task_id)
+    root = Path(__file__).resolve().parents[1]
+    db_id = subprocess.run(
+        ['docker', 'compose', '-p', 'etl-ai-trial', '-f', str(root / 'compose.yaml'),
+         'ps', '-q', 'db'], check=True, capture_output=True, text=True).stdout.strip()
+    if not db_id:
+        raise RuntimeError('trial database unavailable')
     result = subprocess.run(
         ['docker', 'exec', db_id, 'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
          '-U', 'etl_ai', '-d', 'etl_ai', '-c', query],
