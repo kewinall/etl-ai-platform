@@ -3,7 +3,7 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME) -f compose.yaml
 PYTHON_IMAGE := python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
 BACKEND_RUN := docker run --rm --network host -v $(CURDIR)/backend:/work/backend:Z -v $(CURDIR)/scripts:/work/scripts:ro,z -v $(CURDIR)/contracts:/work/contracts:ro,z -w /work $(PYTHON_IMAGE)
 
-.PHONY: probe-p4-runtime-stage-table
+.PHONY: probe-p4-runtime-stage-table probe-p4-runtime-final
 
 .PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy test-hop-source test-hop-select test-hop-filter test-hop-sort test-hop-numeric-cast test-hop-typed-source test-hop-temporal-cast test-hop-typed-filter test-hop-typed-sort test-hop-cast-matrix test-hop-composed test-hop-linear test-hop-append-draft test-hop-fixed-drafts test-hop-staging test-hop-staging-vertica test-p4-api-run-vertica test-p4-runtime-secrets provision-p4-trial-roles test-p4-runtime-schema provision-p4-runtime-schema test-p4-vertica-backup backup-p4-vertica test-p4-vertica-restore-check restore-check-p4-vertica test-hop-sandbox test-hop-real test-hop-tempdb test-hop-aggregate test-hop-dedup test-hop-join deploy-trial smoke-p1 smoke-p3-model smoke-p3-queue backup-verify rollback-trial
 
@@ -97,6 +97,9 @@ provision-p4-runtime-schema:
 
 probe-p4-runtime-stage-table:
 	python3 scripts/probe_p4_runtime_stage_table.py --manifest "$(MANIFEST)"
+
+probe-p4-runtime-final:
+	python3 scripts/probe_p4_runtime_final.py --manifest "$(MANIFEST)"
 
 test-p4-vertica-backup:
 	python3 scripts/test_p4_vertica_backup.py
