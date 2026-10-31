@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -73,7 +74,9 @@ def task_binding(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
                        "AND z.staging_manifest->>'staging_table'='stg_' || replace(r.id::text,'-','') "
                        if phase == 'STAGING_STARTED' else
                        "x.state='ISSUED' AND x.expires_at>now() ")
-    query = ("SELECT json_build_object('task_id',t.id,'run_id',r.id,"
+    attempt_fields = ("'staging_manifest_digest',z.staging_manifest_digest,"
+                      "'bound_hpl_sha256',z.bound_hpl_sha256,") if phase == 'STAGING_STARTED' else ''
+    query = ("SELECT json_build_object('task_id',t.id,'run_id',r.id," + attempt_fields +
              "'project_id',t.project_id,"
              "'environment_id',t.environment_id,'connection_id',t.connection_id,"
              "'actor_id',t.created_by,'epoch',t.epoch) FROM queue_tasks t "
@@ -114,6 +117,11 @@ def task_binding(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
             any(not row.get(key) for key in ('run_id','project_id','environment_id',
                                              'connection_id','actor_id'))):
         raise RuntimeError('P4 task binding invalid')
+    if phase == 'STAGING_STARTED' and any(
+            not isinstance(row.get(key), str) or
+            not re.fullmatch(r'[0-9a-f]{64}', row[key])
+            for key in ('staging_manifest_digest', 'bound_hpl_sha256')):
+        raise RuntimeError('P4 staging binding invalid')
     return row
 
 
@@ -234,7 +242,10 @@ def check_started_task(task_id, worker_id, epoch, lease_token):
         raise RuntimeError('P4 staging task changed during check')
     return {**result, 'result': 'P4_STAGING_BOUND_CHECK_PASS',
             'task_id': binding['task_id'], 'run_id': binding['run_id'],
-            'epoch': epoch, 'write_authorized': False}
+            'epoch': epoch,
+            'staging_manifest_digest': binding['staging_manifest_digest'],
+            'bound_hpl_sha256': binding['bound_hpl_sha256'],
+            'write_authorized': False}
 
 
 def main():

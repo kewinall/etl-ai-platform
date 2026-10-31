@@ -17,11 +17,11 @@ trap cleanup EXIT INT TERM
 # Build before entering an isolated, no-egress test network.
 docker build -f backend/Dockerfile.test -t "$run_id-test" backend
 docker build -t "$pg" database
-# Include only the two host-side gate modules needed by the PostgreSQL
-# lifecycle integration case; never send .secrets or .state as build context.
+# Include only the host-side gate and bundle validation modules needed by the
+# PostgreSQL lifecycle integration case; never send .secrets or .state.
 docker build --pull=false -t "$gate_test" -f - scripts <<EOF
 FROM $run_id-test
-COPY p4_credentials.py p4_execution_gate.py /work/scripts/
+COPY p4_credentials.py p4_execution_gate.py p4_bound_bundle.py /work/scripts/
 EOF
 # CI's Docker CLI image has no Python and its checkout path is not a host bind
 # path. Stream the two operator modules into an isolated helper image instead.

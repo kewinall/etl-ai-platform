@@ -6,6 +6,7 @@ from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
 
+import p4_bound_bundle as guard
 import psycopg
 import pytest
 from app import p3_candidates, p4_staging_attempt, p4_worker_bridge, p4_write_intent
@@ -144,6 +145,7 @@ def test_started_host_gate_requires_consumed_attempt_and_live_lease(
                                 task['epoch'], task['lease_token'],
                                 phase='STAGING_STARTED')
     assert binding['run_id'] == run['id'] and binding['task_id'] == str(task['id'])
+    assert binding['staging_manifest_digest'] and binding['bound_hpl_sha256']
     assert "x.state='CONSUMED'" in statements[-1]
     assert 'JOIN execution_staging_attempts z' in statements[-1]
     monkeypatch.setattr(gate, 'checked_connection', lambda *_: (
@@ -180,6 +182,24 @@ def test_bridge_bundle_contains_only_bound_bytes_and_rejects_source_tamper(
         assert envelope['source_files'][0]['sha256'] == sha256(
             archive.extractfile('source-01').read()).hexdigest()
         assert task['lease_token'].encode() not in output.getvalue()
+    scope = {'run_id': run['id'], 'task_id': str(task['id']),
+             'epoch': task['epoch'],
+             'staging_manifest_digest': prepared['manifest']['manifest_digest'],
+             'bound_hpl_sha256': prepared['manifest']['bound_hpl_sha256']}
+    checked, files = guard.read_archive(output.getvalue(), **scope)
+    assert checked['manifest']['staging_table'] == 'stg_' + run['id'].replace('-', '')
+    assert files['bound.hpl'] == prepared['hpl']
+    with pytest.raises(ValueError, match='task scope mismatch'):
+        guard.read_archive(output.getvalue(), **{**scope,
+                           'task_id': str(task['worker_id'])})
+    with pytest.raises(ValueError, match='manifest integrity'):
+        guard.read_archive(output.getvalue(), **{**scope,
+                           'staging_manifest_digest': '0' * 64})
+    with BytesIO() as unsafe:
+        with tarfile.open(fileobj=unsafe, mode='w') as archive:
+            p4_worker_bridge._add(archive, '../bound.hpl', prepared['hpl'])
+        with pytest.raises(ValueError, match='unsafe tar member'):
+            guard.read_archive(unsafe.getvalue(), **scope)
     bad = {**prepared, 'sources': {
         node_id: content + b'changed' for node_id, content in prepared['sources'].items()}}
     with pytest.raises(DomainError) as changed:
