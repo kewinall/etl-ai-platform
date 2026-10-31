@@ -96,8 +96,9 @@ def prepare_once(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str):
             raise DomainError(409, 'P4_CANDIDATE_BASIS_CHANGED',
                               '候選產物的設計或選用來源已改變。')
         sources = p3_candidates._source_bytes(conn, run['project_id'], selected, source_nodes)
-        bound_hpl, manifest = bind_staging(compiled, sources, candidate['hpl_bytes'],
-                                           candidate['manifest'], run['id'])
+        bound_hpl, manifest = bind_staging(
+            compiled, sources, candidate['hpl_bytes'], candidate['manifest'],
+            run['id'], staging_schema=publication['snapshot']['staging_schema'])
         if (sha256(bound_hpl).hexdigest() != manifest['bound_hpl_sha256']
                 or digest({key: value for key, value in manifest.items()
                            if key != 'manifest_digest'}) != manifest['manifest_digest']):

@@ -12,6 +12,7 @@ import pytest
 from app import p3_candidates, p4_staging_attempt, p4_worker_bridge, p4_write_intent
 from app.contracts import DomainError, digest
 from app.db import connect
+from app.p4_staging_bind import RUNTIME_STAGING_SCHEMA
 from test_auth import admin, auth_env
 from test_p4_activation import gate
 from test_p4_write_intent import claimed_run
@@ -67,6 +68,36 @@ def test_attempt_seals_run_source_and_hpl_once(review_project, tmp_path,
     with pytest.raises(psycopg.errors.CheckViolation), connect() as conn:
         conn.execute('DELETE FROM execution_staging_attempts WHERE run_id=%s',
                      (run['id'],))
+
+
+def test_runtime_destination_is_pinned_at_intent_and_checked_by_host_gate(
+        review_project, tmp_path, admin, monkeypatch):
+    monkeypatch.setenv('ETL_AI_P4_RUNTIME_STAGE', 'enabled')
+    _, _, _, run, task, _ = consumed(review_project, tmp_path,
+                                     admin, monkeypatch)
+    with connect() as conn:
+        plan = conn.execute('SELECT snapshot FROM execution_publication_plans WHERE run_id=%s',
+                            (run['id'],)).fetchone()['snapshot']
+    assert plan['staging_schema'] == RUNTIME_STAGING_SCHEMA
+    monkeypatch.setenv('ETL_AI_P4_STAGING_PREPARE', 'enabled')
+    monkeypatch.delenv('ETL_AI_P4_RUNTIME_STAGE')
+    with pytest.raises(DomainError) as changed:
+        invoke(task)
+    assert changed.value.code == 'P4_PUBLICATION_BASIS_CHANGED'
+    with connect() as conn:
+        assert conn.execute('SELECT count(*) n FROM execution_staging_attempts WHERE run_id=%s',
+                            (run['id'],)).fetchone()['n'] == 0
+    monkeypatch.setenv('ETL_AI_P4_RUNTIME_STAGE', 'enabled')
+    prepared = invoke(task)
+    assert prepared['manifest']['staging_schema'] == RUNTIME_STAGING_SCHEMA
+    statement = gate.task_binding_sql(str(task['id']), str(task['worker_id']),
+                                      task['epoch'], task['lease_token'],
+                                      phase='STAGING_STARTED')
+    assert "z.staging_manifest->>'staging_schema'=p.snapshot->>'staging_schema'" in statement
+    with connect() as conn:
+        binding = conn.execute(statement).fetchone()['json_build_object']
+    assert binding['run_id'] == run['id']
+    assert binding['staging_schema'] == RUNTIME_STAGING_SCHEMA
 
 
 def test_attempt_fences_lease_pause_and_source_change(review_project, tmp_path,

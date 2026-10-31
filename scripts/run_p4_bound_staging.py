@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from p4_bound_bundle import read_directory
+from p4_bound_bundle import RUNTIME_STAGING_SCHEMA, STAGING_SCHEMA, read_directory
 
 
 def _local_configuration():
@@ -52,12 +52,14 @@ def run(bundle: Path, scope: dict, password: str):
         {'name': 'HOP_AGGREGATION_ALL_NULLS_ARE_ZERO', 'value': 'N'},
         {'name': 'HOP_AGGREGATION_MIN_NULL_IS_VALUED', 'value': 'N'},
     ]}))
+    runner_user = ('etl_ai_trial_runner' if scope.get('staging_schema', STAGING_SCHEMA)
+                   == RUNTIME_STAGING_SCHEMA else 'etl_ai_p0_runner')
     metadata = {'pipeline-run-configuration': [_local_configuration()], 'rdbms': [{
         'name': 'p4_staging', 'rdbms': {'VERTICA5': {
             'databaseName': 'AIServer', 'pluginId': 'VERTICA5',
             'pluginName': 'Vertica 5', 'accessType': 0,
             'hostname': 'vertica-lab', 'port': '5433',
-            'username': 'etl_ai_p0_runner', 'password': password,
+            'username': runner_user, 'password': password,
             'attributes': {'EXTRA_OPTION_VERTICA5.TLSmode': 'disable'},
         }}}]}
     target = Path('/tmp/metadata.json')
@@ -99,10 +101,14 @@ def main():
                  'bound-hpl-sha256'):
         parser.add_argument('--' + name, required=True,
                             type=int if name == 'epoch' else str)
+    parser.add_argument('--staging-schema', choices=(STAGING_SCHEMA,
+                                                     RUNTIME_STAGING_SCHEMA),
+                        default=STAGING_SCHEMA)
     args = parser.parse_args()
     scope = {'run_id': args.run_id, 'task_id': args.task_id, 'epoch': args.epoch,
              'staging_manifest_digest': args.staging_manifest_digest,
-             'bound_hpl_sha256': args.bound_hpl_sha256}
+             'bound_hpl_sha256': args.bound_hpl_sha256,
+             'staging_schema': args.staging_schema}
     password = sys.stdin.readline(129).rstrip('\n')
     print(json.dumps(run(Path('/bundle'), scope, password), sort_keys=True))
 

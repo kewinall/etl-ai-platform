@@ -216,7 +216,8 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *,
                 after.get('write_authorized') is not False):
             raise RuntimeError('P4 started gate scope mismatch')
         scope.update(staging_manifest_digest=after['staging_manifest_digest'],
-                     bound_hpl_sha256=after['bound_hpl_sha256'])
+                     bound_hpl_sha256=after['bound_hpl_sha256'],
+                     staging_schema=after['staging_schema'])
         envelope, members = read_archive(raw, **scope)
         if envelope['intent_id'] != intent['intent_id']:
             raise RuntimeError('P4 bundle intent mismatch')

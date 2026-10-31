@@ -20,6 +20,7 @@ from app.db import connect
 from app.design_contract import Target
 from app.events import emit
 from app.identity import token_digest
+from app.p4_staging_bind import RUNTIME_STAGING_SCHEMA, STAGING_SCHEMA
 
 
 def publication_snapshot(conn, run):
@@ -64,7 +65,13 @@ def publication_snapshot(conn, run):
              'database':'AIServer','schema':target.schema_name.lower(),
              'table':target.table_name.lower(),'business_date':business_date,
              'batch_code':batch_code}
-    snapshot = {'scope':scope,'candidate_id':str(candidate['id']),
+    stage_mode = os.environ.get('ETL_AI_P4_RUNTIME_STAGE')
+    if stage_mode not in (None, 'enabled'):
+        raise DomainError(409, 'P4_STAGING_MODE_INVALID',
+                          'staging 模式設定不正確。')
+    staging_schema = RUNTIME_STAGING_SCHEMA if stage_mode == 'enabled' else STAGING_SCHEMA
+    snapshot = {'scope':scope,'staging_schema':staging_schema,
+                'candidate_id':str(candidate['id']),
                 'candidate_hpl_sha256':candidate['hpl_sha256'],
                 'candidate_manifest_digest':candidate['manifest_digest'],
                 'dataset_digest':candidate['dataset_digest'],

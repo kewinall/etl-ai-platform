@@ -64,12 +64,15 @@ def task_binding_sql(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
                        "AND z.bound_hpl_sha256=z.staging_manifest->>'bound_hpl_sha256' "
                        "AND z.staging_manifest_digest=z.staging_manifest->>'manifest_digest' "
                        "AND z.staging_manifest->>'run_id'=r.id::text "
-                       "AND z.staging_manifest->>'staging_schema'='etl_ai_p4_trial' "
+                       "AND p.snapshot->>'staging_schema' IN "
+                       "('etl_ai_p4_trial','etl_ai_p4_stage') "
+                       "AND z.staging_manifest->>'staging_schema'=p.snapshot->>'staging_schema' "
                        "AND z.staging_manifest->>'staging_table'='stg_' || replace(r.id::text,'-','') "
                        if phase == 'STAGING_STARTED' else
                        "x.state='ISSUED' AND x.expires_at>now() ")
     attempt_fields = ("'staging_manifest_digest',z.staging_manifest_digest,"
-                      "'bound_hpl_sha256',z.bound_hpl_sha256,") if phase == 'STAGING_STARTED' else ''
+                      "'bound_hpl_sha256',z.bound_hpl_sha256,"
+                      "'staging_schema',p.snapshot->>'staging_schema',") if phase == 'STAGING_STARTED' else ''
     query = ("SELECT json_build_object('task_id',t.id,'run_id',r.id," + attempt_fields +
              "'project_id',t.project_id,"
              "'environment_id',t.environment_id,'connection_id',t.connection_id,"
@@ -129,6 +132,9 @@ def task_binding(task_id, worker_id, epoch, lease_token, phase='ISSUED'):
             not re.fullmatch(r'[0-9a-f]{64}', row[key])
             for key in ('staging_manifest_digest', 'bound_hpl_sha256')):
         raise RuntimeError('P4 staging binding invalid')
+    if (phase == 'STAGING_STARTED' and row.get('staging_schema') not in
+            {'etl_ai_p4_trial', 'etl_ai_p4_stage'}):
+        raise RuntimeError('P4 staging destination invalid')
     return row
 
 
@@ -252,6 +258,7 @@ def check_started_task(task_id, worker_id, epoch, lease_token):
             'epoch': epoch,
             'staging_manifest_digest': binding['staging_manifest_digest'],
             'bound_hpl_sha256': binding['bound_hpl_sha256'],
+            'staging_schema': binding['staging_schema'],
             'write_authorized': False}
 
 

@@ -106,7 +106,8 @@ class Gate:
                 'task_id': self.task['id'], 'run_id': self.task['run_id'],
                 'epoch': self.task['epoch'], 'write_authorized': False,
                 'staging_manifest_digest': 'a' * 64,
-                'bound_hpl_sha256': 'b' * 64}
+                'bound_hpl_sha256': 'b' * 64,
+                'staging_schema': 'etl_ai_p4_trial'}
 
 
 def archive(monkeypatch, bridge):
@@ -151,9 +152,10 @@ def test_host_orders_claim_gates_grant_bundle_and_stage(monkeypatch):
     assert result['heartbeat_count'] >= 1
     assert gate.calls == ['issued', 'started', 'started', 'started']
     assert bridge.calls.index('begin') < bridge.calls.index('prepare')
-    assert bridge.calls[-2:] == ['record', 'reserve']
+    assert bridge.calls.index('record') < bridge.calls.index('reserve')
     assert called[0] == 'provision'
     assert called[1][0]['staging_manifest_digest'] == 'a' * 64
+    assert called[1][0]['staging_schema'] == 'etl_ai_p4_trial'
     assert called[1][1]['intent_id'] == bridge.intent_id
 
 

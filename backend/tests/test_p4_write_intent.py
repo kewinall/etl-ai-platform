@@ -64,6 +64,7 @@ def test_write_intent_consumes_once_and_remains_unknown(review_project, tmp_path
             'engine':'VERTICA','host':'vertica-lab','port':5433,
             'database':'AIServer','schema':'synthetic','table':'copied',
             'business_date':'2026-10-29','batch_code':'B01'}
+        assert plan['snapshot']['staging_schema'] == 'etl_ai_p4_trial'
         assert conn.execute('SELECT status FROM queue_tasks WHERE id=%s',
                             (claimed['id'],)).fetchone()['status'] == 'RUNNING'
         assert conn.execute("SELECT count(*) n FROM audit_events WHERE kind='p4_write_intent_created'").fetchone()['n'] == 1
