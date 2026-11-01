@@ -2,6 +2,7 @@
 import json
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import p4_vertica_restore_check as restore
 from p4_vertica_backup import digest
@@ -17,6 +18,20 @@ def refused(path):
 
 
 def run():
+    for tables, expected in (
+        (set(restore.P4_TABLES), restore.EXPECTED),
+        (set(restore.P4_TABLES) | {restore.CUSTOMER_TABLE},
+         restore.CUSTOMER_EXPECTED),
+    ):
+        with patch.object(restore, 'query', return_value='\n'.join(sorted(tables))):
+            assert restore.baseline_tables('isolated-clone')[1] == expected
+    with patch.object(restore, 'query', return_value='etl_ai_p4_customer.other'):
+        try:
+            restore.baseline_tables('isolated-clone')
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('unknown P4 restore table accepted')
     with tempfile.TemporaryDirectory(prefix='p4-restore-source-') as folder:
         root = Path(folder)
         state = root / '.state'

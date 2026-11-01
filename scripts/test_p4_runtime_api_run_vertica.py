@@ -200,6 +200,7 @@ def run(manifest_path, case='committed'):
                         or any(_count(name) for name in (
                             schema.RUNTIME + '.batch_ledger',
                             schema.TARGET + '.copied',
+                            schema.CUSTOMER_TARGET + '.region_counts',
                             schema.RUNTIME + '.fenced_runs'))):
                     raise RuntimeError('P4 integrated Run baseline not empty')
                 generation = roles.admin('SELECT generation FROM ' + schema.RUNTIME +
@@ -399,6 +400,7 @@ def run(manifest_path, case='committed'):
                             private_sql=True)
                 if (any(_count(name) for name in (
                         schema.RUNTIME + '.batch_ledger', schema.TARGET + '.copied',
+                        schema.CUSTOMER_TARGET + '.region_counts',
                         schema.RUNTIME + '.fenced_runs'))
                         or roles.admin('SELECT generation FROM ' + schema.RUNTIME +
                                        ".write_guard WHERE scope='etl_ai_p4_synthetic.copied';")

@@ -158,7 +158,9 @@ def run(manifest_path):
                 raise RuntimeError('P4 physical probe requires empty stage baseline')
             schema.verify_grants(schema.expected_stage_tables())
             tracked = (schema.RUNTIME + '.batch_ledger',
-                       schema.TARGET + '.copied', schema.RUNTIME + '.fenced_runs')
+                       schema.TARGET + '.copied',
+                       schema.CUSTOMER_TARGET + '.region_counts',
+                       schema.RUNTIME + '.fenced_runs')
             if any(_count(table) for table in tracked):
                 raise RuntimeError('P4 runtime tables require empty baseline')
             generation = roles.admin('SELECT generation FROM ' + schema.RUNTIME +

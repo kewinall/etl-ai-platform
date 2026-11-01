@@ -151,6 +151,7 @@ def run(manifest_path, fmt):
                         any(_count(name) for name in (
                             schema.RUNTIME + '.batch_ledger',
                             schema.TARGET + '.copied',
+                            schema.CUSTOMER_TARGET + '.region_counts',
                             schema.RUNTIME + '.fenced_runs'))):
                     raise RuntimeError('P4 customer physical baseline not empty')
                 schema.verify_grants(())
@@ -181,6 +182,7 @@ def run(manifest_path, fmt):
                         any(_count(name) for name in (
                             schema.RUNTIME + '.batch_ledger',
                             schema.TARGET + '.copied',
+                            schema.CUSTOMER_TARGET + '.region_counts',
                             schema.RUNTIME + '.fenced_runs'))):
                     raise RuntimeError('P4 customer physical stage oracle failed')
                 fixture_process.stdin.write(json.dumps({
@@ -204,6 +206,7 @@ def run(manifest_path, fmt):
                         any(_count(name) for name in (
                             schema.RUNTIME + '.batch_ledger',
                             schema.TARGET + '.copied',
+                            schema.CUSTOMER_TARGET + '.region_counts',
                             schema.RUNTIME + '.fenced_runs'))):
                     raise RuntimeError('P4 customer physical cleanup failed')
                 schema.verify_grants(())

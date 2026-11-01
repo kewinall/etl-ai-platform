@@ -32,6 +32,8 @@ P0_TABLES = ('batch_ledger', 'target_customer_counts', 'target_rows', 'target_gr
 P4_TABLES = ('etl_ai_p4_runtime.write_guard', 'etl_ai_p4_runtime.batch_ledger',
              'etl_ai_p4_runtime.fenced_runs', 'etl_ai_p4_synthetic.copied')
 EXPECTED = (9, 7, 10, 6, 1, 0, 0, 0)
+CUSTOMER_TABLE = 'etl_ai_p4_customer.region_counts'
+CUSTOMER_EXPECTED = (9, 7, 10, 6, 2, 0, 0, 0, 0)
 QUERY_CODE = '''import os,subprocess,sys
 from pathlib import Path
 os.environ['VSQL_PASSWORD']=Path('/run/secrets/vertica_password').read_text().strip()
@@ -149,12 +151,25 @@ def query(name, sql, *, timeout=45):
     return result.stdout.decode().strip()
 
 
-def counts(name):
-    tables = ['etl_ai_p0_20261028.' + table for table in P0_TABLES]
-    tables += list(P4_TABLES)
-    sql = 'SELECT ' + ','.join('(SELECT COUNT(*) FROM ' + table + ')' for table in tables) + ';'
+def baseline_tables(name):
+    rows = query(name, "SELECT table_schema||'.'||table_name FROM v_catalog.tables "
+                 "WHERE table_schema IN ('etl_ai_p4_runtime','etl_ai_p4_synthetic',"
+                 "'etl_ai_p4_customer','etl_ai_p4_stage') ORDER BY 1;")
+    actual = set(rows.splitlines()) if rows else set()
+    legacy = set(P4_TABLES)
+    if actual == legacy:
+        return P4_TABLES, EXPECTED
+    if actual == legacy | {CUSTOMER_TABLE}:
+        return P4_TABLES + (CUSTOMER_TABLE,), CUSTOMER_EXPECTED
+    raise RuntimeError('P4 restore table baseline mismatch')
+
+
+def counts(name, tables):
+    names = ['etl_ai_p0_20261028.' + table for table in P0_TABLES]
+    names += list(tables)
+    sql = 'SELECT ' + ','.join('(SELECT COUNT(*) FROM ' + table + ')' for table in names) + ';'
     fields = tuple(query(name, sql).split('|'))
-    if len(fields) != len(EXPECTED) or any(not field.strip().isdigit() for field in fields):
+    if len(fields) != len(names) or any(not field.strip().isdigit() for field in fields):
         raise RuntimeError('P4 restore baseline query malformed')
     return tuple(int(field.strip()) for field in fields)
 
@@ -221,8 +236,9 @@ def run(manifest_path):
                 time.sleep(1)
             if not ready:
                 raise RuntimeError('P4 restore clone SQL readiness timed out')
-            actual = counts(clone)
-            if actual != EXPECTED:
+            tables, expected = baseline_tables(clone)
+            actual = counts(clone, tables)
+            if actual != expected:
                 raise RuntimeError('P4 restore database baseline mismatch')
             if violation.is_set() or shutil.disk_usage('/home').free < 20 * 1024**3:
                 raise RuntimeError('P4 restore resource floor breached')
