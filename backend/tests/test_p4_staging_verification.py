@@ -3,11 +3,13 @@ import os
 
 import psycopg
 import pytest
+import test_p4_queue_binding as queue_binding
 from app import p4_staging_verification as verification
 from app.contracts import DomainError, digest
 from app.db import connect
 from app.p4_publication_contract import synthetic_contract
 from test_auth import admin, auth_env
+from test_execution_runs import setup_run as setup_approved_run
 from test_p4_staging_attempt import consumed, invoke
 from test_reviews import review_project
 
@@ -122,8 +124,14 @@ def test_verifier_audit_failure_rolls_back_receipt(review_project, tmp_path,
 def test_runtime_receipt_binds_dedicated_verifier_to_immutable_stage(
         review_project, tmp_path, admin, monkeypatch):
     monkeypatch.setenv('ETL_AI_P4_RUNTIME_STAGE', 'enabled')
+    monkeypatch.setattr(queue_binding, 'setup_run',
+                        lambda project, path, credentials: setup_approved_run(
+                            project, path, credentials,
+                            target_schema='etl_ai_p4_synthetic',
+                            connection_ref='aiserver_trial'))
     run, task, intent, bundle = setup(review_project, tmp_path, admin, monkeypatch)
     assert bundle['manifest']['staging_schema'] == 'etl_ai_p4_stage'
+    assert bundle['manifest']['target_spec']['schema_name'] == 'etl_ai_p4_synthetic'
     monkeypatch.setenv('ETL_AI_P4_STAGE_RECEIPT', 'enabled')
     facts = evidence(run, task, intent, bundle)
     with pytest.raises(DomainError) as p0_role:
