@@ -5,8 +5,10 @@ from uuid import uuid4
 import pytest
 from app.contracts import DomainError, digest
 from app.design_contract import Target
-from app.p4_publication_contract import synthetic_contract
+from app.p4_publication_contract import publication_contract, synthetic_contract
 from app.p4_staging_verification import (
+    CUSTOMER_PROFILE,
+    CUSTOMER_PROGRAM_SHA256,
     IMAGE_SHA256,
     PROFILE,
     PROGRAM_SHA256,
@@ -113,6 +115,86 @@ def test_runtime_contract_pins_dedicated_stage_and_target():
     assert result['target_table'] == 'copied'
     assert result['scope_key'] == plan['scope_digest']
     assert result['staging_evidence_digest'] == verification['evidence_digest']
+
+
+def customer_sample():
+    plan, attempt, verification = runtime_sample()
+    target = Target.model_validate({
+        'connection_ref': 'aiserver_trial',
+        'schema_name': 'etl_ai_p4_customer', 'table_name': 'region_counts',
+        'fields': [{'name': 'region', 'type': 'STRING', 'nullable': False},
+                   {'name': 'n_customers', 'type': 'INT64', 'nullable': False}],
+    }).model_dump()
+    bindings = [{'source_row_count': 5, 'source_sha256':
+                 '47e92cd7ef5f51774e1eb11006e654dcf98505495495334c8b1f59252d6659af'}]
+    snapshot = plan['snapshot']
+    snapshot['target_spec'] = target
+    snapshot['source_bindings'] = bindings
+    snapshot['scope']['schema'] = 'etl_ai_p4_customer'
+    snapshot['scope']['table'] = 'region_counts'
+    plan['scope_digest'] = digest(snapshot['scope'])
+    plan['snapshot_digest'] = digest(snapshot)
+    manifest = attempt['staging_manifest']
+    manifest['staging_columns'] = [
+        {'position': 1, 'stream_name': 'region', 'staging_column': 'c0001'},
+        {'position': 2, 'stream_name': 'n_customers', 'staging_column': 'c0002'}]
+    manifest['target_spec'] = target
+    manifest['source_bindings'] = bindings
+    manifest['target_digest'] = digest(target)
+    manifest['manifest_digest'] = digest({
+        key: value for key, value in manifest.items() if key != 'manifest_digest'})
+    attempt['staging_manifest_digest'] = manifest['manifest_digest']
+    facts = verification['evidence']
+    facts['profile'] = CUSTOMER_PROFILE
+    facts['staging_manifest_digest'] = manifest['manifest_digest']
+    facts['hop_output_rows'] = facts['verifier_rows'] = 2
+    facts['verifier_program_sha256'] = CUSTOMER_PROGRAM_SHA256
+    verification['verifier_profile'] = CUSTOMER_PROFILE
+    verification['verifier_rows'] = 2
+    verification['staging_manifest_digest'] = manifest['manifest_digest']
+    verification['verifier_program_sha256'] = CUSTOMER_PROGRAM_SHA256
+    verification['evidence_digest'] = digest(facts)
+    return plan, attempt, verification
+
+
+def test_customer_contract_pins_two_rows_and_source():
+    plan, attempt, verification = customer_sample()
+    contract = publication_contract(plan, attempt, verification)
+    assert contract['profile'] == CUSTOMER_PROFILE
+    assert contract['expected_rows'] == 2
+    assert (contract['target_schema'], contract['target_table']) == (
+        'etl_ai_p4_customer', 'region_counts')
+    with pytest.raises(DomainError):
+        synthetic_contract(plan, attempt, verification)
+
+
+@pytest.mark.parametrize('change', ['source', 'manifest', 'oracle', 'target',
+                                    'stage', 'row_count'])
+def test_customer_contract_rejects_changed_basis(change):
+    plan, attempt, verification = deepcopy(customer_sample())
+    if change == 'source':
+        plan['snapshot']['source_bindings'][0]['source_sha256'] = '0' * 64
+        plan['snapshot_digest'] = digest(plan['snapshot'])
+    elif change == 'manifest':
+        attempt['staging_manifest']['source_bindings'][0]['source_row_count'] = 4
+        attempt['staging_manifest']['manifest_digest'] = digest({
+            key: value for key, value in attempt['staging_manifest'].items()
+            if key != 'manifest_digest'})
+        attempt['staging_manifest_digest'] = attempt['staging_manifest']['manifest_digest']
+    elif change == 'oracle':
+        verification['evidence']['verifier_program_sha256'] = '0' * 64
+        verification['evidence_digest'] = digest(verification['evidence'])
+    elif change == 'target':
+        plan['snapshot']['target_spec']['table_name'] = 'other'
+        plan['snapshot_digest'] = digest(plan['snapshot'])
+    elif change == 'stage':
+        plan['snapshot']['staging_schema'] = 'etl_ai_p4_trial'
+        plan['snapshot_digest'] = digest(plan['snapshot'])
+    else:
+        verification['verifier_rows'] = 1
+    with pytest.raises(DomainError) as error:
+        publication_contract(plan, attempt, verification)
+    assert error.value.code == 'P4_PUBLICATION_CONTRACT_INVALID'
 
 
 @pytest.mark.parametrize('change', ['p0_role', 'p0_target', 'other_stage',

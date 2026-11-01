@@ -7,13 +7,25 @@ from uuid import UUID
 
 from app.contracts import DomainError, digest
 from app.design_contract import Target
-from app.p4_staging_verification import PROFILE, validate
+from app.p4_staging_verification import (
+    CUSTOMER_PROFILE,
+    CUSTOMER_SOURCE_SHA,
+    PROFILE,
+    validate,
+)
 from app.source_contracts import FieldInput
 
 DESTINATIONS = {
     'etl_ai_p4_trial': ('synthetic', 'copied'),
     'etl_ai_p4_stage': ('etl_ai_p4_synthetic', 'copied'),
 }
+CUSTOMER_DESTINATION = ('etl_ai_p4_customer', 'region_counts')
+
+
+def destination_for(stage_schema, profile):
+    if stage_schema == 'etl_ai_p4_stage' and profile == CUSTOMER_PROFILE:
+        return CUSTOMER_DESTINATION
+    return DESTINATIONS.get(stage_schema) if profile == PROFILE else None
 
 
 def _deny():
@@ -28,8 +40,8 @@ def _uuid(value):
         return False
 
 
-def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
-    """Pin the current P4 synthetic oracle to one physical batch.
+def publication_contract(plan: dict, attempt: dict, verification: dict) -> dict:
+    """Pin one of the two fixed P4 oracles to one physical batch.
 
     All arguments are read from PostgreSQL by the publication boundary.
     The returned values are data, never SQL assembled from user input.
@@ -37,7 +49,11 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
     try:
         snapshot = plan['snapshot']
         stage_schema = snapshot['staging_schema']
-        target_schema, target_table = DESTINATIONS[stage_schema]
+        selected_profile = verification['verifier_profile']
+        destination = destination_for(stage_schema, selected_profile)
+        if destination is None:
+            _deny()
+        target_schema, target_table = destination
         scope = snapshot['scope']
         manifest = attempt['staging_manifest']
         evidence = verification['evidence']
@@ -49,9 +65,24 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
         epoch = verification['epoch']
         columns = manifest['staging_columns']
         fields = [field.model_dump() for field in target.fields]
-        expected_fields = [FieldInput(name='id', type='STRING').model_dump(),
-                           FieldInput(name='amount', type='DECIMAL', precision=18,
-                                      scale=2).model_dump()]
+        expected_fields = ([FieldInput(name='region', type='STRING',
+                                       nullable=False).model_dump(),
+                            FieldInput(name='n_customers', type='INT64',
+                                       nullable=False).model_dump()]
+                           if selected_profile == CUSTOMER_PROFILE else
+                           [FieldInput(name='id', type='STRING').model_dump(),
+                            FieldInput(name='amount', type='DECIMAL', precision=18,
+                                        scale=2).model_dump()])
+        source_bindings = snapshot.get('source_bindings')
+        customer_binding = (selected_profile != CUSTOMER_PROFILE or
+                            isinstance(source_bindings, list) and
+                            len(source_bindings) == 1 and
+                            isinstance(source_bindings[0], dict) and
+                            source_bindings[0].get('source_row_count') == 5 and
+                            source_bindings[0].get('source_sha256') in
+                            CUSTOMER_SOURCE_SHA and
+                            manifest.get('source_bindings') == source_bindings and
+                            manifest.get('target_spec') == snapshot['target_spec'])
         expected_scope = {
             'engine': 'VERTICA', 'host': 'vertica-lab', 'port': 5433,
             'database': 'AIServer', 'schema': target.schema_name.lower(),
@@ -73,7 +104,7 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
             or target.schema_name != target_schema
             or target.table_name != target_table
             or target.mode != 'APPEND' or target.error_policy != 'REJECT_BATCH'
-            or fields != expected_fields
+            or fields != expected_fields or not customer_binding
             or len(columns) != 2
             or columns != [
                 {'position': i, 'stream_name': field['name'],
@@ -99,7 +130,7 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
             or str(verification['run_id']) != run_id
             or str(verification['intent_id']) != intent_id
             or str(verification['project_id']) != project_id
-            or verification['verifier_profile'] != PROFILE
+            or verification['verifier_profile'] != selected_profile
             or verification['staging_manifest_digest'] != manifest['manifest_digest']
             or verification['bound_hpl_sha256'] != manifest['bound_hpl_sha256']
             or verification['evidence_digest'] != digest(evidence)
@@ -109,7 +140,7 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
             or evidence['intent_id'] != intent_id
             or evidence['task_id'] != task_id
             or evidence['epoch'] != epoch
-            or evidence['profile'] != PROFILE
+            or evidence['profile'] != selected_profile
             or evidence['staging_table'] != manifest['staging_table']
             or evidence['value_oracle'] != 'PASS'
             or evidence['read_only'] is not True
@@ -117,10 +148,11 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
             or type(verification['verifier_rows']) is not int
             or verification['verifier_rows'] != evidence['verifier_rows']
             or verification['verifier_rows'] != evidence['hop_output_rows']
-            or verification['verifier_rows'] != 1):
+            or verification['verifier_rows'] != (
+                2 if selected_profile == CUSTOMER_PROFILE else 1)):
         _deny()
     return {
-        'profile': PROFILE, 'project_id': project_id,
+        'profile': selected_profile, 'project_id': project_id,
         'run_id': run_id, 'intent_id': intent_id,
         'task_id': task_id, 'epoch': epoch,
         'staging_schema': stage_schema,
@@ -131,3 +163,10 @@ def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
         'staging_evidence_digest': verification['evidence_digest'],
         'publication_plan_digest': plan['snapshot_digest'],
     }
+
+
+def synthetic_contract(plan: dict, attempt: dict, verification: dict) -> dict:
+    """Compatibility entrypoint for the fixed synthetic oracle."""
+    if verification.get('verifier_profile') != PROFILE:
+        _deny()
+    return publication_contract(plan, attempt, verification)

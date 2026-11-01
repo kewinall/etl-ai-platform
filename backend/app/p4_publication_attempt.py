@@ -15,7 +15,7 @@ from app.contracts import DomainError, digest
 from app.db import connect
 from app.events import emit
 from app.identity import token_digest
-from app.p4_publication_contract import synthetic_contract
+from app.p4_publication_contract import publication_contract
 
 
 def _reject(code, message):
@@ -97,7 +97,7 @@ def reserve_once(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str):
                 or verification['worker_id'] != worker_id):
             _reject('P4_STAGING_VERIFICATION_REQUIRED',
                     '缺少同一工作與租約的獨立 staging 核對。')
-        contract = synthetic_contract(plan, staging, verification)
+        contract = publication_contract(plan, staging, verification)
         fingerprint = digest(contract)
         conn.execute('''INSERT INTO execution_publication_attempts
             (intent_id,project_id,run_id,task_id,epoch,worker_id,scope_digest,
