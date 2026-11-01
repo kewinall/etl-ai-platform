@@ -34,6 +34,8 @@ P4_TABLES = ('etl_ai_p4_runtime.write_guard', 'etl_ai_p4_runtime.batch_ledger',
 EXPECTED = (9, 7, 10, 6, 1, 0, 0, 0)
 CUSTOMER_TABLE = 'etl_ai_p4_customer.region_counts'
 CUSTOMER_EXPECTED = (9, 7, 10, 6, 2, 0, 0, 0, 0)
+DECIMAL_TABLE = 'etl_ai_p4_decimal.raw_rows'
+DECIMAL_EXPECTED = (9, 7, 10, 6, 3, 0, 0, 0, 0, 0)
 QUERY_CODE = '''import os,subprocess,sys
 from pathlib import Path
 os.environ['VSQL_PASSWORD']=Path('/run/secrets/vertica_password').read_text().strip()
@@ -154,13 +156,15 @@ def query(name, sql, *, timeout=45):
 def baseline_tables(name):
     rows = query(name, "SELECT table_schema||'.'||table_name FROM v_catalog.tables "
                  "WHERE table_schema IN ('etl_ai_p4_runtime','etl_ai_p4_synthetic',"
-                 "'etl_ai_p4_customer','etl_ai_p4_stage') ORDER BY 1;")
+                 "'etl_ai_p4_customer','etl_ai_p4_decimal','etl_ai_p4_stage') ORDER BY 1;")
     actual = set(rows.splitlines()) if rows else set()
     legacy = set(P4_TABLES)
     if actual == legacy:
         return P4_TABLES, EXPECTED
     if actual == legacy | {CUSTOMER_TABLE}:
         return P4_TABLES + (CUSTOMER_TABLE,), CUSTOMER_EXPECTED
+    if actual == legacy | {CUSTOMER_TABLE, DECIMAL_TABLE}:
+        return P4_TABLES + (CUSTOMER_TABLE, DECIMAL_TABLE), DECIMAL_EXPECTED
     raise RuntimeError('P4 restore table baseline mismatch')
 
 

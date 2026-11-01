@@ -70,12 +70,17 @@ def publication_snapshot(conn, run):
         raise DomainError(409, 'P4_STAGING_MODE_INVALID',
                           'staging 模式設定不正確。')
     staging_schema = RUNTIME_STAGING_SCHEMA if stage_mode == 'enabled' else STAGING_SCHEMA
+    # Match the single-source normalization used by bind_staging. The QA
+    # manifest is itself the pinned source binding when no list is present.
+    source_bindings = candidate['manifest'].get('source_bindings')
+    if source_bindings is None:
+        source_bindings = [candidate['manifest']]
     snapshot = {'scope':scope,'staging_schema':staging_schema,
                 'candidate_id':str(candidate['id']),
                 'candidate_hpl_sha256':candidate['hpl_sha256'],
                 'candidate_manifest_digest':candidate['manifest_digest'],
                 'dataset_digest':candidate['dataset_digest'],
-                'source_bindings':candidate['manifest'].get('source_bindings',[]),
+                'source_bindings':source_bindings,
                 'target_spec':target.model_dump()}
     return snapshot,digest(scope),digest(snapshot)
 

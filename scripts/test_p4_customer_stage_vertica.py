@@ -40,10 +40,11 @@ START_RESERVE_KIB = 13 * 1024 * 1024 // 2
 def run(manifest_path, fmt, *, publish=False, decimal=False):
     if fmt not in {'CSV', 'XLSX'}:
         raise RuntimeError('P0 customer source format invalid')
-    if decimal and publish:
-        raise RuntimeError('P0 decimal final publication not yet enabled')
     source_kind = 'decimal' if decimal else 'customer'
     expected_stage_rows = 5 if decimal else 2
+    final_table = (schema.DECIMAL_TARGET + '.raw_rows' if decimal else
+                   schema.CUSTOMER_TARGET + '.region_counts')
+    guard_scope = final_table
     if ROOT != Path('/home/homeadmin/projects/etl-ai-platform'):
         raise RuntimeError('P4 physical customer test requires deployment checkout')
     backup, _ = source_backup(manifest_path)
@@ -164,11 +165,12 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                             schema.RUNTIME + '.batch_ledger',
                             schema.TARGET + '.copied',
                             schema.CUSTOMER_TARGET + '.region_counts',
+                            schema.DECIMAL_TARGET + '.raw_rows',
                             schema.RUNTIME + '.fenced_runs'))):
                     raise RuntimeError('P4 customer physical baseline not empty')
                 generation = roles.admin(
                     'SELECT generation FROM ' + schema.RUNTIME +
-                    ".write_guard WHERE scope='etl_ai_p4_customer.region_counts';")
+                    ".write_guard WHERE scope='" + guard_scope + "';")
                 if not generation.isdigit():
                     raise RuntimeError('P4 customer guard baseline invalid')
                 schema.verify_grants(())
@@ -193,7 +195,7 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                                                            check)) if publish else None,
                         stage_only=not publish)
                 pulse()
-                expected_final = 2 if publish else 0
+                expected_final = expected_stage_rows if publish else 0
                 expected_ledger = 1 if publish else 0
                 if (not result['claimed'] or result['run_id'] != ready['run_id'] or
                         result['publication_attempt'] != (
@@ -204,32 +206,37 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                         result['automatic_replay'] is not False or
                         result['heartbeat_count'] < 1 or
                         _count(schema.STAGE + '.' + stage_name) != expected_stage_rows or
-                        _count(schema.CUSTOMER_TARGET + '.region_counts') != expected_final or
+                        _count(final_table) != expected_final or
+                        _count(schema.CUSTOMER_TARGET + '.region_counts' if decimal else
+                               schema.DECIMAL_TARGET + '.raw_rows') != 0 or
                         _count(schema.RUNTIME + '.batch_ledger') != expected_ledger or
                         _count(schema.TARGET + '.copied') != 0 or
                         _count(schema.RUNTIME + '.fenced_runs') != 0):
                     raise RuntimeError('P4 customer physical stage oracle failed')
                 if publish:
-                    rows = roles.admin(
-                        "SELECT region||'|'||n_customers||'|'||_etl_row_seq "
-                        'FROM ' + schema.CUSTOMER_TARGET + '.region_counts '
-                        "WHERE _etl_batch_key='" + ready['run_id'] +
-                        "' ORDER BY _etl_row_seq;")
-                    if rows.splitlines() != ['北區|1|1', '南區|2|2']:
-                        raise RuntimeError('P4 customer final value oracle failed')
+                    if not decimal:
+                        rows = roles.admin(
+                            "SELECT region||'|'||n_customers||'|'||_etl_row_seq "
+                            'FROM ' + final_table + ' '
+                            "WHERE _etl_batch_key='" + ready['run_id'] +
+                            "' ORDER BY _etl_row_seq;")
+                        if rows.splitlines() != ['北區|1|1', '南區|2|2']:
+                            raise RuntimeError('P4 customer final value oracle failed')
                     contract = bridge.reservation['contract']
                     password = private.read('runner')
                     try:
                         duplicate = final._java(
                             vnet, final.writer_container_name(ready['task_id']),
-                            final._fixed_source('P4CustomerFinalWriter.java',
+                            final._fixed_source('P4DecimalFinalWriter.java' if decimal else
+                                                'P4CustomerFinalWriter.java',
+                                                final_ledger.DECIMAL_WRITER_DIGEST if decimal else
                                                 final_ledger.CUSTOMER_WRITER_DIGEST),
                             [ready['run_id'], contract['scope_key'], stage_name],
                             'runner', password)
                     finally:
                         password = b''
                     if (duplicate != {'status': 'ALREADY_PUBLISHED'} or
-                            _count(schema.CUSTOMER_TARGET + '.region_counts') != 2 or
+                            _count(final_table) != expected_final or
                             _count(schema.RUNTIME + '.batch_ledger') != 1):
                         raise RuntimeError('P4 customer duplicate write was not blocked')
                 completion = {'command': 'done', 'task_id': ready['task_id']}
@@ -247,7 +254,7 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                         RuntimeError('P0 verifier credential must not be read'))
                     with patch.object(schema, 'expected_stage_tables',
                                       lambda: fixture_stage_tables(
-                                          db, 'p4_customer_stage')):
+                                          db, 'p4_' + source_kind + '_stage')):
                         proof = reconciliation.observe_committed(
                             bridge, ready['task_id'], vnet, forbidden)
                     fixture_process.stdin.write(json.dumps({
@@ -268,8 +275,8 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                         (publish and verified.get('reconciliation') != 'HUMAN_CONFIRMED')):
                     raise RuntimeError('P4 customer PostgreSQL receipt invalid')
                 if publish:
-                    roles.admin("DELETE FROM " + schema.CUSTOMER_TARGET +
-                                ".region_counts WHERE _etl_batch_key='" +
+                    roles.admin("DELETE FROM " + final_table +
+                                " WHERE _etl_batch_key='" +
                                 ready['run_id'] + "'; COMMIT;", private_sql=True)
                     roles.admin("DELETE FROM " + schema.RUNTIME +
                                 ".batch_ledger WHERE batch_key='" +
@@ -279,7 +286,7 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                 if publish:
                     roles.admin('UPDATE ' + schema.RUNTIME + '.write_guard '
                                 'SET generation=' + generation +
-                                " WHERE scope='etl_ai_p4_customer.region_counts'; COMMIT;",
+                                " WHERE scope='" + guard_scope + "'; COMMIT;",
                                 private_sql=True)
                 if (roles.admin("SELECT COUNT(*) FROM v_catalog.tables "
                      "WHERE table_schema='etl_ai_p4_stage';") != '0' or
@@ -288,14 +295,16 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                             schema.RUNTIME + '.batch_ledger',
                             schema.TARGET + '.copied',
                             schema.CUSTOMER_TARGET + '.region_counts',
+                            schema.DECIMAL_TARGET + '.raw_rows',
                             schema.RUNTIME + '.fenced_runs'))):
                     raise RuntimeError('P4 customer physical cleanup failed')
                 if roles.admin('SELECT generation FROM ' + schema.RUNTIME +
-                               ".write_guard WHERE scope='etl_ai_p4_customer.region_counts';") != generation:
+                               ".write_guard WHERE scope='" + guard_scope + "';") != generation:
                     raise RuntimeError('P4 customer guard cleanup failed')
                 schema.verify_grants(())
                 clean = True
-                return {'status': ('P4_CUSTOMER_FINAL_PASS' if publish else
+                return {'status': ('P4_DECIMAL_FINAL_PASS' if decimal and publish else
+                                   'P4_CUSTOMER_FINAL_PASS' if publish else
                                    'P4_DECIMAL_STAGE_PASS' if decimal else
                                    'P4_CUSTOMER_STAGE_PASS'), 'format': fmt,
                         'run_id': ready['run_id'], 'task_id': ready['task_id'],

@@ -12,16 +12,24 @@ from app.db import connect
 from app.events import emit
 from app.identity import token_digest
 from app.p4_publication_contract import _uuid, destination_for
-from app.p4_staging_verification import CUSTOMER_PROFILE, IMAGE_SHA256, PROFILE
+from app.p4_staging_verification import (
+    CUSTOMER_PROFILE,
+    DECIMAL_PROFILE,
+    IMAGE_SHA256,
+    PROFILE,
+)
 
 PROGRAM_SHA256 = '6a51f495dc314849b272feb9476d6c0334819cb4ea00c2a253d0c7c08f60b97b'
 RUNTIME_PROGRAM_SHA256 = '9a20dfb3672e02c23b2cfe46d9b8452751f6128ed91b13d6716063aa41f0b0a2'
 CUSTOMER_PROGRAM_SHA256 = '6b3ec41d47606e3e40d4d338e4968a2fe3c237cede949c1e9bd739041916fd20'
+DECIMAL_PROGRAM_SHA256 = '52c1e0a1ba572250601d078037269a5dd4a07ebeb07219d2532bc271ac92ebe3'
 VERIFIERS = {
     (PROFILE, 'synthetic'): ('etl_ai_p0_verifier', PROGRAM_SHA256),
     (PROFILE, 'etl_ai_p4_synthetic'): ('etl_ai_trial_verifier', RUNTIME_PROGRAM_SHA256),
     (CUSTOMER_PROFILE, 'etl_ai_p4_customer'): (
         'etl_ai_trial_verifier', CUSTOMER_PROGRAM_SHA256),
+    (DECIMAL_PROFILE, 'etl_ai_p4_decimal'): (
+        'etl_ai_trial_verifier', DECIMAL_PROGRAM_SHA256),
 }
 FIELDS = frozenset({
     'profile', 'project_id', 'run_id', 'task_id', 'epoch', 'intent_id',
@@ -44,8 +52,9 @@ def validate(evidence, task_id, epoch):
     if not isinstance(profile, str) or not isinstance(evidence['target_schema'], str):
         _reject('P4_FINAL_EVIDENCE_INVALID', 'final 核對目的地不正確。')
     target = (profile, evidence['target_schema'])
-    expected_rows = 2 if profile == CUSTOMER_PROFILE else 1
-    expected_table = 'region_counts' if profile == CUSTOMER_PROFILE else 'copied'
+    expected_rows = 5 if profile == DECIMAL_PROFILE else 2 if profile == CUSTOMER_PROFILE else 1
+    expected_table = ('raw_rows' if profile == DECIMAL_PROFILE else
+                      'region_counts' if profile == CUSTOMER_PROFILE else 'copied')
     if (target not in VERIFIERS
             or not all(_uuid(evidence[key]) for key in
                        ('project_id', 'run_id', 'task_id', 'intent_id'))

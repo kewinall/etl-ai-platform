@@ -4,13 +4,15 @@ import p4_runtime_schema as schema
 import p4_runtime_secrets as private
 import p4_runtime_stage_table as stage_table
 import p4_runtime_staging as staging
-from p4_runtime_customer_profile import CUSTOMER
+from p4_runtime_customer_profile import CUSTOMER, DECIMAL
 from p4_verifier_probe import IMAGE
 
 WRITER_DIGEST = 'b55e0302133b94e1804b95ffe9889cd641937c4b64071a87199f2747d46f0c94'
 VERIFIER_DIGEST = '9a20dfb3672e02c23b2cfe46d9b8452751f6128ed91b13d6716063aa41f0b0a2'
 CUSTOMER_WRITER_DIGEST = 'd6424939c5d39154438439f1bf8d1387fa6ebdc58734351db22ef398f467a3c0'
 CUSTOMER_VERIFIER_DIGEST = '6b3ec41d47606e3e40d4d338e4968a2fe3c237cede949c1e9bd739041916fd20'
+DECIMAL_WRITER_DIGEST = '092c54e3bd6ee5917b97ce8bfd2ef8148eb3ae5864d17d435c47fd5a251c3b64'
+DECIMAL_VERIFIER_DIGEST = '52c1e0a1ba572250601d078037269a5dd4a07ebeb07219d2532bc271ac92ebe3'
 
 
 def publish_once(network, scope, reservation, pulse):
@@ -30,13 +32,14 @@ def publish_once(network, scope, reservation, pulse):
         raise RuntimeError('P4 runtime staging attempt not in immutable catalog')
     schema.verify_grants(allowed_stage)
     customer = contract['profile'] == CUSTOMER
-    writer_digest = CUSTOMER_WRITER_DIGEST if customer else WRITER_DIGEST
-    verifier_digest = CUSTOMER_VERIFIER_DIGEST if customer else VERIFIER_DIGEST
+    decimal = contract['profile'] == DECIMAL
+    writer_digest = DECIMAL_WRITER_DIGEST if decimal else CUSTOMER_WRITER_DIGEST if customer else WRITER_DIGEST
+    verifier_digest = DECIMAL_VERIFIER_DIGEST if decimal else CUSTOMER_VERIFIER_DIGEST if customer else VERIFIER_DIGEST
     writer = final._fixed_source(
-        'P4CustomerFinalWriter.java' if customer else 'P4RuntimeFinalWriter.java',
+        'P4DecimalFinalWriter.java' if decimal else 'P4CustomerFinalWriter.java' if customer else 'P4RuntimeFinalWriter.java',
         writer_digest)
     verifier = final._fixed_source(
-        'P4CustomerFinalVerifier.java' if customer else 'P4RuntimeFinalVerifier.java',
+        'P4DecimalFinalVerifier.java' if decimal else 'P4CustomerFinalVerifier.java' if customer else 'P4RuntimeFinalVerifier.java',
         verifier_digest)
     pulse()
     password = private.read('runner')

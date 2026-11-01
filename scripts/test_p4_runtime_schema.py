@@ -1,6 +1,7 @@
 """Security contract for persistent P4 trial table names and grants."""
 from p4_runtime_schema import (
     CUSTOMER_TARGET,
+    DECIMAL_TARGET,
     PRIVILEGES,
     RUNTIME,
     SCHEMAS,
@@ -12,13 +13,14 @@ from p4_runtime_schema import (
 
 def run():
     assert SCHEMAS == ('etl_ai_p4_runtime', 'etl_ai_p4_synthetic',
-                       'etl_ai_p4_customer', 'etl_ai_p4_stage')
+                       'etl_ai_p4_customer', 'etl_ai_p4_decimal', 'etl_ai_p4_stage')
     assert 'etl_ai_p4_trial' not in SCHEMAS
     assert 'etl_ai_p0_20261028' not in SCHEMAS
     assert set(TABLE_DDL) == {
         (RUNTIME, 'write_guard'), (RUNTIME, 'batch_ledger'),
         (RUNTIME, 'fenced_runs'), (TARGET, 'copied'),
         (CUSTOMER_TARGET, 'region_counts'),
+        (DECIMAL_TARGET, 'raw_rows'),
     }
     for statement in TABLE_DDL.values():
         assert 'PRIMARY KEY' in statement and 'ENABLED' in statement
@@ -33,6 +35,9 @@ def run():
     assert PRIVILEGES[('verifier', 'TABLE', CUSTOMER_TARGET,
                        'region_counts')] == {'SELECT'}
     assert ('fencer', 'TABLE', CUSTOMER_TARGET, 'region_counts') not in PRIVILEGES
+    assert PRIVILEGES[('runner', 'TABLE', DECIMAL_TARGET, 'raw_rows')] == {'SELECT', 'INSERT'}
+    assert PRIVILEGES[('verifier', 'TABLE', DECIMAL_TARGET, 'raw_rows')] == {'SELECT'}
+    assert ('fencer', 'TABLE', DECIMAL_TARGET, 'raw_rows') not in PRIVILEGES
     assert PRIVILEGES[('runner', 'SCHEMA', '', STAGE)] == {'USAGE'}
     assert PRIVILEGES[('verifier', 'SCHEMA', '', STAGE)] == {'USAGE'}
     assert ('fencer', 'SCHEMA', '', STAGE) not in PRIVILEGES

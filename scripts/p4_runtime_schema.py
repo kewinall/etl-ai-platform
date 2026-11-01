@@ -21,8 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = 'etl_ai_p4_runtime'
 TARGET = 'etl_ai_p4_synthetic'
 CUSTOMER_TARGET = 'etl_ai_p4_customer'
+DECIMAL_TARGET = 'etl_ai_p4_decimal'
 STAGE = 'etl_ai_p4_stage'
-SCHEMAS = (RUNTIME, TARGET, CUSTOMER_TARGET, STAGE)
+SCHEMAS = (RUNTIME, TARGET, CUSTOMER_TARGET, DECIMAL_TARGET, STAGE)
 LAB_ID = '4d2487fbdc31a3087de1bc94c5f9acc34b10bd00e6c0de69891c84878ff19e85'
 LAB_IMAGE = 'sha256:333cfd060b480e17d3ed0b4b2aa481b59a88cd7587fe8ac6a7947ab64ff18c83'
 TABLE_DDL = {
@@ -46,6 +47,13 @@ TABLE_DDL = {
         PRIMARY KEY (_etl_batch_key,_etl_row_seq) ENABLED);''',
     (CUSTOMER_TARGET, 'region_counts'): '''CREATE TABLE etl_ai_p4_customer.region_counts (
         region VARCHAR(4000) NOT NULL, n_customers INT NOT NULL,
+        _etl_batch_key VARCHAR(100) NOT NULL,
+        _etl_run_id VARCHAR(100) NOT NULL,
+        _etl_row_seq INT NOT NULL,
+        PRIMARY KEY (_etl_batch_key,_etl_row_seq) ENABLED);''',
+    (DECIMAL_TARGET, 'raw_rows'): '''CREATE TABLE etl_ai_p4_decimal.raw_rows (
+        row_id VARCHAR(4000) NOT NULL, group_id VARCHAR(4000),
+        amount NUMERIC(18,2), quantity INT NOT NULL,
         _etl_batch_key VARCHAR(100) NOT NULL,
         _etl_run_id VARCHAR(100) NOT NULL,
         _etl_row_seq INT NOT NULL,
@@ -82,15 +90,22 @@ EXPECTED_COLUMNS = {
         ('region', 'varchar(4000)', 'f'), ('n_customers', 'int', 'f'),
         ('_etl_batch_key', 'varchar(100)', 'f'),
         ('_etl_run_id', 'varchar(100)', 'f'), ('_etl_row_seq', 'int', 'f')),
+    (DECIMAL_TARGET, 'raw_rows'): (
+        ('row_id', 'varchar(4000)', 'f'), ('group_id', 'varchar(4000)', 't'),
+        ('amount', 'numeric(18,2)', 't'), ('quantity', 'int', 'f'),
+        ('_etl_batch_key', 'varchar(100)', 'f'),
+        ('_etl_run_id', 'varchar(100)', 'f'), ('_etl_row_seq', 'int', 'f')),
 }
 PRIVILEGES = {
     ('runner', 'SCHEMA', '', RUNTIME): {'USAGE'},
     ('runner', 'SCHEMA', '', TARGET): {'USAGE'},
     ('runner', 'SCHEMA', '', CUSTOMER_TARGET): {'USAGE'},
+    ('runner', 'SCHEMA', '', DECIMAL_TARGET): {'USAGE'},
     ('runner', 'SCHEMA', '', STAGE): {'USAGE'},
     ('verifier', 'SCHEMA', '', RUNTIME): {'USAGE'},
     ('verifier', 'SCHEMA', '', TARGET): {'USAGE'},
     ('verifier', 'SCHEMA', '', CUSTOMER_TARGET): {'USAGE'},
+    ('verifier', 'SCHEMA', '', DECIMAL_TARGET): {'USAGE'},
     ('verifier', 'SCHEMA', '', STAGE): {'USAGE'},
     ('fencer', 'SCHEMA', '', RUNTIME): {'USAGE'},
     ('runner', 'TABLE', RUNTIME, 'write_guard'): {'SELECT', 'UPDATE'},
@@ -98,10 +113,12 @@ PRIVILEGES = {
     ('runner', 'TABLE', RUNTIME, 'fenced_runs'): {'SELECT'},
     ('runner', 'TABLE', TARGET, 'copied'): {'SELECT', 'INSERT'},
     ('runner', 'TABLE', CUSTOMER_TARGET, 'region_counts'): {'SELECT', 'INSERT'},
+    ('runner', 'TABLE', DECIMAL_TARGET, 'raw_rows'): {'SELECT', 'INSERT'},
     ('verifier', 'TABLE', RUNTIME, 'batch_ledger'): {'SELECT'},
     ('verifier', 'TABLE', RUNTIME, 'fenced_runs'): {'SELECT'},
     ('verifier', 'TABLE', TARGET, 'copied'): {'SELECT'},
     ('verifier', 'TABLE', CUSTOMER_TARGET, 'region_counts'): {'SELECT'},
+    ('verifier', 'TABLE', DECIMAL_TARGET, 'raw_rows'): {'SELECT'},
     ('fencer', 'TABLE', RUNTIME, 'write_guard'): {'SELECT', 'UPDATE'},
     ('fencer', 'TABLE', RUNTIME, 'fenced_runs'): {'SELECT', 'INSERT'},
 }
@@ -126,7 +143,7 @@ def count(sql):
 def catalog_tables():
     result = roles.admin("SELECT table_schema||'.'||table_name FROM v_catalog.tables "
                          "WHERE table_schema IN ('etl_ai_p4_runtime','etl_ai_p4_synthetic',"
-                         "'etl_ai_p4_customer','etl_ai_p4_stage') "
+                         "'etl_ai_p4_customer','etl_ai_p4_decimal','etl_ai_p4_stage') "
                          "ORDER BY 1;")
     return set(result.splitlines()) if result else set()
 
@@ -222,7 +239,7 @@ def ensure_tables(allowed_stage=()):
     if catalog_tables() != expected | {STAGE + '.' + name for name in dynamic}:
         raise RuntimeError('P4 runtime table set mismatch')
     if count("SELECT COUNT(*) FROM v_catalog.tables WHERE table_schema IN "
-             "('etl_ai_p4_runtime','etl_ai_p4_synthetic','etl_ai_p4_customer') "
+             "('etl_ai_p4_runtime','etl_ai_p4_synthetic','etl_ai_p4_customer','etl_ai_p4_decimal') "
              "AND owner_name='dbadmin';") != len(TABLE_DDL):
         raise RuntimeError('P4 runtime table owner mismatch')
     for (schema, table), columns in EXPECTED_COLUMNS.items():
@@ -245,12 +262,13 @@ def ensure_tables(allowed_stage=()):
                  "' AND table_name='" + table + "' AND owner_name='dbadmin';") != 1:
             raise RuntimeError('P4 stage table owner mismatch')
     for scope in ('etl_ai_p4_synthetic.copied',
-                  'etl_ai_p4_customer.region_counts'):
+                  'etl_ai_p4_customer.region_counts',
+                  'etl_ai_p4_decimal.raw_rows'):
         if count("SELECT COUNT(*) FROM etl_ai_p4_runtime.write_guard "
                  "WHERE scope='" + scope + "';") == 0:
             roles.admin("INSERT INTO etl_ai_p4_runtime.write_guard VALUES "
                         "('" + scope + "',0); COMMIT;", private_sql=True)
-    if count('SELECT COUNT(*) FROM etl_ai_p4_runtime.write_guard;') != 2:
+    if count('SELECT COUNT(*) FROM etl_ai_p4_runtime.write_guard;') != 3:
         raise RuntimeError('P4 runtime guard count mismatch')
     for schema, table in TABLE_DDL:
         if (schema, table) != (RUNTIME, 'write_guard') and count(
@@ -340,6 +358,8 @@ def verify_access(stage_tables=()):
                      "('001',10.25,'probe','probe',1); ROLLBACK;")
     customer_insert = ("INSERT INTO etl_ai_p4_customer.region_counts VALUES "
                        "('北區',1,'probe','probe',1); ROLLBACK;")
+    decimal_insert = ("INSERT INTO etl_ai_p4_decimal.raw_rows VALUES "
+                      "('A1','G1',10.25,2,'probe','probe',1); ROLLBACK;")
     fence_insert = ("INSERT INTO etl_ai_p4_runtime.fenced_runs VALUES "
                     "('probe','probe','probe'); ROLLBACK;")
     checks = [
@@ -347,14 +367,17 @@ def verify_access(stage_tables=()):
         ('runner', guard_update, True),
         ('runner', target_insert, True),
         ('runner', customer_insert, True),
+        ('runner', decimal_insert, True),
         ('runner', fence_insert, False),
         ('runner', 'UPDATE etl_ai_p4_runtime.batch_ledger SET row_count=0;', False),
         ('verifier', 'SELECT COUNT(*) FROM etl_ai_p4_runtime.batch_ledger;', True),
         ('verifier', 'SELECT COUNT(*) FROM etl_ai_p4_runtime.fenced_runs;', True),
         ('verifier', 'SELECT COUNT(*) FROM etl_ai_p4_synthetic.copied;', True),
         ('verifier', 'SELECT COUNT(*) FROM etl_ai_p4_customer.region_counts;', True),
+        ('verifier', 'SELECT COUNT(*) FROM etl_ai_p4_decimal.raw_rows;', True),
         ('verifier', target_insert, False),
         ('verifier', customer_insert, False),
+        ('verifier', decimal_insert, False),
         ('verifier', 'UPDATE etl_ai_p4_runtime.write_guard SET generation=1;', False),
         ('fencer', 'SELECT COUNT(*) FROM etl_ai_p4_runtime.fenced_runs;', True),
         ('fencer', guard_update, True),
@@ -362,6 +385,7 @@ def verify_access(stage_tables=()):
         ('fencer', 'SELECT COUNT(*) FROM etl_ai_p4_runtime.batch_ledger;', False),
         ('fencer', 'SELECT COUNT(*) FROM etl_ai_p4_synthetic.copied;', False),
         ('fencer', 'SELECT COUNT(*) FROM etl_ai_p4_customer.region_counts;', False),
+        ('fencer', 'SELECT COUNT(*) FROM etl_ai_p4_decimal.raw_rows;', False),
     ]
     for role in private.ROLES:
         checks.append((role,
@@ -384,7 +408,7 @@ def verify_access(stage_tables=()):
         ))
     for role, sql, allowed in checks:
         access(role, sql, allowed=allowed)
-    if count('SELECT COUNT(*) FROM etl_ai_p4_runtime.write_guard;') != 2:
+    if count('SELECT COUNT(*) FROM etl_ai_p4_runtime.write_guard;') != 3:
         raise RuntimeError('P4 guard row changed by access probe')
     for schema, table in TABLE_DDL:
         if (schema, table) != (RUNTIME, 'write_guard') and count(

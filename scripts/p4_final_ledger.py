@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from uuid import UUID
 
-from p4_runtime_customer_profile import CUSTOMER, SYNTHETIC
+from p4_runtime_customer_profile import CUSTOMER, DECIMAL, SYNTHETIC
 from p4_verifier_probe import IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,11 +19,14 @@ DESTINATIONS = {
     'etl_ai_p4_stage': ('etl_ai_p4_synthetic', 'copied'),
 }
 CUSTOMER_DESTINATION = ('etl_ai_p4_customer', 'region_counts')
+DECIMAL_DESTINATION = ('etl_ai_p4_decimal', 'raw_rows')
 
 
 def destination_for(stage, profile):
     if stage == 'etl_ai_p4_stage' and profile == CUSTOMER:
         return CUSTOMER_DESTINATION
+    if stage == 'etl_ai_p4_stage' and profile == DECIMAL:
+        return DECIMAL_DESTINATION
     return DESTINATIONS.get(stage) if profile == SYNTHETIC else None
 
 
@@ -70,6 +73,7 @@ def validate(scope, reservation, *, expected_stage='etl_ai_p4_trial'):
             or contract['batch_key'] != contract['run_id']
             or type(contract['expected_rows']) is not int
             or contract['expected_rows'] != (
+                5 if contract['profile'] == DECIMAL else
                 2 if contract['profile'] == CUSTOMER else 1)
             or contract['staging_schema'] != expected_stage
             or contract['staging_schema'] != scope.get('staging_schema', expected_stage)
