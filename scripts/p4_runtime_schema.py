@@ -6,6 +6,7 @@ No live dispatch is enabled. This must run from the canonical deployment checkou
 import hashlib
 import json
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -26,6 +27,7 @@ STAGE = 'etl_ai_p4_stage'
 SCHEMAS = (RUNTIME, TARGET, CUSTOMER_TARGET, DECIMAL_TARGET, STAGE)
 LAB_ID = '4d2487fbdc31a3087de1bc94c5f9acc34b10bd00e6c0de69891c84878ff19e85'
 LAB_IMAGE = 'sha256:333cfd060b480e17d3ed0b4b2aa481b59a88cd7587fe8ac6a7947ab64ff18c83'
+PRIVILEGE_PROBE_DIGEST = 'd593d4594adc0dd777735177e18bc3f5b6ec8d4bb844bac0948b5753f0027891'
 TABLE_DDL = {
     (RUNTIME, 'write_guard'): '''CREATE TABLE etl_ai_p4_runtime.write_guard (
         scope VARCHAR(200) NOT NULL PRIMARY KEY ENABLED,
@@ -417,6 +419,42 @@ def verify_access(stage_tables=()):
     return len(checks)
 
 
+def verify_sqlstate_denials():
+    """Exercise the P0 T01 forbidden matrix with the actual JDBC SQLSTATE."""
+    source = ROOT / 'scripts/P4PrivilegeProbe.java'
+    if (not source.is_file() or source.is_symlink() or source.stat().st_size > 16 * 1024
+            or hashlib.sha256(source.read_bytes()).hexdigest() != PRIVILEGE_PROBE_DIGEST):
+        raise RuntimeError('fixed P4 privilege probe changed')
+    total = 0
+    for role, expected in (('runner', 5), ('verifier', 3)):
+        password = private.read(role)
+        name = 'etl-ai-p4-t01-' + secrets.token_hex(5)
+        result = subprocess.run([
+            'docker', 'run', '--rm', '-i', '--pull=never', '--name', name,
+            '--network', 'container:' + LAB, '--read-only', '--user', '10001:10001',
+            '--memory', '512m', '--memory-swap', '512m', '--cpus', '1',
+            '--pids-limit', '128', '--cap-drop', 'ALL',
+            '--security-opt', 'no-new-privileges:true',
+            '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700',
+            '-v', f'{source}:/probe/P4PrivilegeProbe.java:ro,z',
+            '--entrypoint', 'java', 'sha256:4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4',
+            '-Xmx192m', '-Duser.home=/tmp', '-Djava.net.preferIPv4Stack=true',
+            '-cp', '/opt/hop/lib/jdbc/vertica-jdbc.jar',
+            '/probe/P4PrivilegeProbe.java', role,
+        ], input=password + b'\n', capture_output=True, timeout=150, check=False)
+        if result.returncode:
+            raise RuntimeError('P4 T01 JDBC privilege probe failed for ' + role +
+                               '; output withheld')
+        try:
+            outcome = json.loads(result.stdout)
+        except (ValueError, UnicodeError) as error:
+            raise RuntimeError('P4 T01 privilege result malformed') from error
+        if outcome != {'status': 'DENIED_42501', 'role': role, 'checks': expected}:
+            raise RuntimeError('P4 T01 privilege result mismatch')
+        total += expected
+    return total
+
+
 def run():
     if ROOT != Path('/home/homeadmin/projects/etl-ai-platform'):
         raise RuntimeError('P4 schema operation requires deployment checkout')
@@ -465,13 +503,31 @@ def run():
             stage_tables = ensure_tables(expected_stage_tables(profiles=True))
             ensure_grants(stage_tables)
             verify_grants(stage_tables)
+            before_tables = catalog_tables()
+            before_grants = catalog_grants()
+            before_p0 = roles.admin('SELECT (SELECT COUNT(*) FROM '
+                'etl_ai_p0_20261028.batch_ledger),(SELECT COUNT(*) FROM '
+                'etl_ai_p0_20261028.target_customer_counts),(SELECT COUNT(*) FROM '
+                'etl_ai_p0_20261028.target_rows),(SELECT COUNT(*) FROM '
+                'etl_ai_p0_20261028.target_groups);')
             checked = verify_access(stage_tables)
+            denied = verify_sqlstate_denials()
+            after_p0 = roles.admin('SELECT (SELECT COUNT(*) FROM '
+                'etl_ai_p0_20261028.batch_ledger),(SELECT COUNT(*) FROM '
+                'etl_ai_p0_20261028.target_customer_counts),(SELECT COUNT(*) FROM '
+                'etl_ai_p0_20261028.target_rows),(SELECT COUNT(*) FROM '
+                'etl_ai_p0_20261028.target_groups);')
+            if (catalog_tables() != before_tables or catalog_grants() != before_grants
+                    or before_p0 != after_p0):
+                raise RuntimeError('P4 T01 probe changed protected inventory')
             if violation.is_set():
                 raise RuntimeError('P4 schema memory floor breached')
             return {'status': 'PASS', 'schema': list(SCHEMAS),
                     'tables': sorted([schema + '.' + name for schema, name in TABLE_DDL] +
                                      [STAGE + '.' + name for name in stage_tables]),
                     'privilege_checks': checked,
+                    'sqlstate_42501_denials': denied,
+                    'protected_inventory': 'UNCHANGED',
                     'minimum_available_gib': round(minimum / 1024**2, 2)}
         finally:
             stop_watch.set()
