@@ -14,7 +14,7 @@ from pathlib import Path
 
 import p4_runtime_roles as roles
 import p4_runtime_secrets as private
-from p4_runtime_customer_profile import COLUMNS, profile
+from p4_runtime_customer_profile import COLUMNS, DECIMAL, profile
 from p4_verifier_probe import FLOOR_KIB, LAB, inspect, memory_kib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +54,12 @@ TABLE_DDL = {
 STAGE_COLUMNS = (
     ('c0001', 'varchar(4000)', 't'),
     ('c0002', 'numeric(18,2)', 't'),
+)
+DECIMAL_STAGE_COLUMNS = (
+    ('c0001', 'varchar(4000)', 't'),
+    ('c0002', 'varchar(4000)', 't'),
+    ('c0003', 'numeric(18,2)', 't'),
+    ('c0004', 'int', 't'),
 )
 STAGE_BINDINGS = [
     {'position': 1, 'stream_name': 'id', 'staging_column': 'c0001'},
@@ -136,11 +142,11 @@ STAGE_CATALOG_QUERY = '''SELECT COALESCE(json_agg(json_build_object(
            OR p.snapshot->>'staging_schema'='etl_ai_p4_stage';'''
 
 
-def stage_tables_from_rows(rows):
+def stage_tables_from_rows(rows, *, profiles=False):
     """Validate committed PostgreSQL rows before trusting any physical table."""
     if not isinstance(rows, list):
         raise TypeError('P4 stage audit catalog invalid')
-    allowed = set()
+    allowed = {}
     for row in rows:
         try:
             manifest = row['manifest']
@@ -153,11 +159,12 @@ def stage_tables_from_rows(rows):
                  if key != 'manifest_digest'}, sort_keys=True,
                 separators=(',', ':'), ensure_ascii=False,
                 allow_nan=False).encode()).hexdigest()
+            selected = profile(manifest)
             if (row['plan_schema'] != STAGE or
                     manifest['run_id'] != run_id or
                     manifest['staging_schema'] != STAGE or
                     manifest['staging_table'] != table or
-                    manifest['staging_columns'] != COLUMNS[profile(manifest)] or
+                    manifest['staging_columns'] != COLUMNS[selected] or
                     manifest['staging_only'] is not True or
                     manifest['final_write_authorized'] is not False or
                     manifest['manifest_digest'] != row['manifest_digest'] or
@@ -165,11 +172,11 @@ def stage_tables_from_rows(rows):
                 raise ValueError('stage binding mismatch')
         except (KeyError, AttributeError, TypeError, ValueError) as error:
             raise RuntimeError('P4 committed stage attempt invalid') from error
-        allowed.add(table)
-    return allowed
+        allowed[table] = selected
+    return allowed if profiles else set(allowed)
 
 
-def expected_stage_tables():
+def expected_stage_tables(*, profiles=False):
     """Read committed, immutable PostgreSQL attempts; no candidate from Vertica."""
     db_id = subprocess.run(
         ['docker', 'compose', '-p', 'etl-ai-trial', '-f', str(ROOT / 'compose.yaml'),
@@ -186,10 +193,16 @@ def expected_stage_tables():
         rows = json.loads(result.stdout)
     except (TypeError, ValueError) as error:
         raise RuntimeError('P4 stage audit catalog invalid') from error
-    return stage_tables_from_rows(rows)
+    return stage_tables_from_rows(rows, profiles=profiles)
 
 
 def ensure_tables(allowed_stage=()):
+    if isinstance(allowed_stage, dict):
+        allowed_profiles = allowed_stage
+    elif not allowed_stage:
+        allowed_profiles = {}
+    else:
+        raise RuntimeError('P4 stage profiles required for physical audit')
     for schema in SCHEMAS:
         if count("SELECT COUNT(*) FROM v_catalog.schemata WHERE schema_name='" +
                  schema + "';") == 0:
@@ -201,7 +214,7 @@ def ensure_tables(allowed_stage=()):
     expected = {schema + '.' + name for schema, name in TABLE_DDL}
     dynamic = {name.removeprefix(STAGE + '.') for name in actual - expected}
     if (actual - expected != {STAGE + '.' + name for name in dynamic}
-            or not dynamic <= set(allowed_stage)):
+            or not dynamic <= set(allowed_profiles)):
         raise RuntimeError('unexpected object in P4 runtime schemas')
     for (schema, name), statement in TABLE_DDL.items():
         if schema + '.' + name not in actual:
@@ -224,7 +237,9 @@ def ensure_tables(allowed_stage=()):
         value = roles.admin("SELECT column_name||'|'||LOWER(data_type)||'|'||is_nullable "
                             "FROM v_catalog.columns WHERE table_schema='" + STAGE +
                             "' AND table_name='" + table + "' ORDER BY ordinal_position;")
-        if tuple(tuple(line.split('|')) for line in value.splitlines()) != STAGE_COLUMNS:
+        expected_columns = (DECIMAL_STAGE_COLUMNS if
+                            allowed_profiles[table] == DECIMAL else STAGE_COLUMNS)
+        if tuple(tuple(line.split('|')) for line in value.splitlines()) != expected_columns:
             raise RuntimeError('P4 stage column contract mismatch')
         if count("SELECT COUNT(*) FROM v_catalog.tables WHERE table_schema='" + STAGE +
                  "' AND table_name='" + table + "' AND owner_name='dbadmin';") != 1:
@@ -354,10 +369,17 @@ def verify_access(stage_tables=()):
                        False))
     for table in stage_tables:
         name = STAGE + '.' + table
+        columns = count("SELECT COUNT(*) FROM v_catalog.columns WHERE table_schema='" +
+                        STAGE + "' AND table_name='" + table + "';")
+        if columns not in (2, 4):
+            raise RuntimeError('P4 stage access probe column count invalid')
+        probe = ("'probe','group',10.25,2" if columns == 4 else
+                 "'probe',10.25")
         checks.extend((
             ('runner', 'SELECT COUNT(*) FROM ' + name + ';', True),
             ('verifier', 'SELECT COUNT(*) FROM ' + name + ';', True),
-            ('verifier', "INSERT INTO " + name + " VALUES ('probe',10.25); ROLLBACK;", False),
+            ('verifier', 'INSERT INTO ' + name + ' VALUES (' + probe +
+             '); ROLLBACK;', False),
             ('fencer', 'SELECT COUNT(*) FROM ' + name + ';', False),
         ))
     for role, sql, allowed in checks:
@@ -416,7 +438,7 @@ def run():
         try:
             if not all(roles.role_exists(username) for username in private.ROLES.values()):
                 raise RuntimeError('P4 dedicated role missing')
-            stage_tables = ensure_tables(expected_stage_tables())
+            stage_tables = ensure_tables(expected_stage_tables(profiles=True))
             ensure_grants(stage_tables)
             verify_grants(stage_tables)
             checked = verify_access(stage_tables)

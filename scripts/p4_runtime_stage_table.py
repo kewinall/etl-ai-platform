@@ -1,4 +1,4 @@
-"""Provision one fixed synthetic staging table after the P4 started gate.
+"""Provision one fixed staging table after the P4 started gate.
 
 The trusted host supplies a database-verified scope and validated bundle.
 Every external attempt remains UNKNOWN after the table is created; an existing
@@ -13,11 +13,19 @@ from uuid import UUID
 import p4_runtime_roles as roles
 import p4_runtime_schema as schema
 import p4_runtime_secrets as private
-from p4_runtime_customer_profile import COLUMNS, SYNTHETIC, profile
+from p4_runtime_customer_profile import COLUMNS, DECIMAL, SYNTHETIC, profile
 from p4_verifier_probe import FLOOR_KIB, inspect, memory_kib
 
 EXPECTED_COLUMNS = COLUMNS[SYNTHETIC]
 STAGE_DDL = ' (c0001 VARCHAR(4000), c0002 NUMERIC(18,2));'
+DECIMAL_STAGE_DDL = (' (c0001 VARCHAR(4000), c0002 VARCHAR(4000),'
+                     ' c0003 NUMERIC(18,2), c0004 INT);')
+DECIMAL_COLUMNS = (
+    ('c0001', 'varchar(4000)', 't'),
+    ('c0002', 'varchar(4000)', 't'),
+    ('c0003', 'numeric(18,2)', 't'),
+    ('c0004', 'int', 't'),
+)
 
 
 def _destination(scope, envelope, members):
@@ -94,6 +102,7 @@ def _grant_rows(table):
 def provision(scope, envelope, members, pulse):
     """Create once, then test exact grants; partial DDL needs reconciliation."""
     table = _destination(scope, envelope, members)
+    profile_name = profile(envelope['manifest'])
     _lab_gate()
     pulse()
     name = schema.STAGE + '.' + table
@@ -106,7 +115,9 @@ def provision(scope, envelope, members, pulse):
                    schema.STAGE + "';") != 'dbadmin':
         raise RuntimeError('P4 stage schema owner mismatch')
     pulse()
-    roles.admin('CREATE TABLE ' + name + STAGE_DDL, private_sql=True)
+    roles.admin('CREATE TABLE ' + name + (
+        DECIMAL_STAGE_DDL if profile_name == DECIMAL else STAGE_DDL),
+        private_sql=True)
     pulse()
     roles.admin('GRANT SELECT,INSERT ON TABLE ' + name + ' TO ' +
                 private.ROLES['runner'] + ';', private_sql=True)
@@ -120,20 +131,25 @@ def provision(scope, envelope, members, pulse):
     columns = roles.admin("SELECT column_name||'|'||LOWER(data_type)||'|'||is_nullable "
                           "FROM v_catalog.columns WHERE table_schema='" + schema.STAGE +
                           "' AND table_name='" + table + "' ORDER BY ordinal_position;")
-    if tuple(tuple(line.split('|')) for line in columns.splitlines()) != (
-            ('c0001', 'varchar(4000)', 't'),
-            ('c0002', 'numeric(18,2)', 't')):
+    expected_columns = (DECIMAL_COLUMNS if profile_name == DECIMAL else
+                        schema.STAGE_COLUMNS)
+    if tuple(tuple(line.split('|')) for line in columns.splitlines()) != expected_columns:
         raise RuntimeError('P4 stage physical column mismatch; reconcile before retry')
     if roles.admin("SELECT owner_name FROM v_catalog.tables WHERE table_schema='" +
                    schema.STAGE + "' AND table_name='" + table + "';") != 'dbadmin':
         raise RuntimeError('P4 stage owner mismatch; reconcile before retry')
+    probe_values = ("'probe','group',10.25,2" if profile_name == DECIMAL else
+                    "'probe',10.25")
     checks = [
         ('runner', 'SELECT COUNT(*) FROM ' + name + ';', True),
-        ('runner', "INSERT INTO " + name + " VALUES ('probe',10.25); ROLLBACK;", True),
+        ('runner', 'INSERT INTO ' + name + ' VALUES (' + probe_values +
+         '); ROLLBACK;', True),
         ('verifier', 'SELECT COUNT(*) FROM ' + name + ';', True),
-        ('verifier', "INSERT INTO " + name + " VALUES ('probe',10.25); ROLLBACK;", False),
+        ('verifier', 'INSERT INTO ' + name + ' VALUES (' + probe_values +
+         '); ROLLBACK;', False),
         ('fencer', 'SELECT COUNT(*) FROM ' + name + ';', False),
-        ('fencer', "INSERT INTO " + name + " VALUES ('probe',10.25); ROLLBACK;", False),
+        ('fencer', 'INSERT INTO ' + name + ' VALUES (' + probe_values +
+         '); ROLLBACK;', False),
     ]
     for role, statement, allowed in checks:
         pulse()

@@ -37,9 +37,13 @@ ROOT = Path(__file__).resolve().parents[1]
 START_RESERVE_KIB = 13 * 1024 * 1024 // 2
 
 
-def run(manifest_path, fmt, *, publish=False):
+def run(manifest_path, fmt, *, publish=False, decimal=False):
     if fmt not in {'CSV', 'XLSX'}:
         raise RuntimeError('P0 customer source format invalid')
+    if decimal and publish:
+        raise RuntimeError('P0 decimal final publication not yet enabled')
+    source_kind = 'decimal' if decimal else 'customer'
+    expected_stage_rows = 5 if decimal else 2
     if ROOT != Path('/home/homeadmin/projects/etl-ai-platform'):
         raise RuntimeError('P4 physical customer test requires deployment checkout')
     backup, _ = source_backup(manifest_path)
@@ -55,7 +59,7 @@ def run(manifest_path, fmt, *, publish=False):
             'ETL_AI_P4_WRITE_INTENT', 'ETL_AI_P4_RECONCILE_OBSERVER')):
         raise RuntimeError('P4 customer stage refuses live dispatch flags')
     roles.command(['docker', 'image', 'inspect', staging.IMAGE])
-    prefix = 'etl-ai-p4-customer-' + os.urandom(5).hex()
+    prefix = 'etl-ai-p4-' + source_kind + '-' + os.urandom(5).hex()
     pgnet, vnet = prefix + '-pg', prefix + '-vertica'
     db, fixture = prefix + '-db', prefix + '-fixture'
     test_image, pg_image = prefix + '-test-image', prefix + '-pg-image'
@@ -83,7 +87,7 @@ def run(manifest_path, fmt, *, publish=False):
         if violation.is_set():
             raise RuntimeError('P4 customer stage memory floor breached')
 
-    with tempfile.TemporaryDirectory(prefix='etl-ai-p4-customer-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='etl-ai-p4-' + source_kind + '-') as temporary:
         root = Path(temporary)
         try:
             roles.command(['docker', 'build', '--pull=false', '-f',
@@ -122,7 +126,7 @@ def run(manifest_path, fmt, *, publish=False):
                 *(['-e', 'ETL_AI_P4_PUBLICATION_ATTEMPT=enabled',
                    '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled',
                    '-e', 'ETL_AI_P4_RECONCILE_OBSERVER=enabled'] if publish else []),
-                test_image, 'python', 'tests/p4_customer_stage_fixture.py',
+                test_image, 'python', 'tests/p4_' + source_kind + '_stage_fixture.py',
                 fmt, 'publish' if publish else 'stage'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, bufsize=1)
@@ -154,7 +158,7 @@ def run(manifest_path, fmt, *, publish=False):
             try:
                 physical_stage = roles.admin("SELECT COUNT(*) FROM v_catalog.tables "
                     "WHERE table_schema='etl_ai_p4_stage';")
-                if (fixture_stage_tables(db, 'p4_customer_stage') or
+                if (fixture_stage_tables(db, 'p4_' + source_kind + '_stage') or
                         physical_stage != '0' or
                         any(_count(name) for name in (
                             schema.RUNTIME + '.batch_ledger',
@@ -169,7 +173,7 @@ def run(manifest_path, fmt, *, publish=False):
                     raise RuntimeError('P4 customer guard baseline invalid')
                 schema.verify_grants(())
                 bridge = RunBridge(fixture, ready)
-                gate = FixtureGate(db, 'p4_customer_stage')
+                gate = FixtureGate(db, 'p4_' + source_kind + '_stage')
 
                 def provision(scope, envelope, members, check):
                     nonlocal stage_name
@@ -181,7 +185,7 @@ def run(manifest_path, fmt, *, publish=False):
 
                 with patch.object(schema, 'expected_stage_tables',
                                   lambda: fixture_stage_tables(
-                                      db, 'p4_customer_stage')):
+                                      db, 'p4_' + source_kind + '_stage')):
                     result = controller.run_one(
                         bridge, gate, provision, stage,
                         publish=(lambda scope, reservation, check:
@@ -199,7 +203,7 @@ def run(manifest_path, fmt, *, publish=False):
                         result['external_result'] != 'UNKNOWN' or
                         result['automatic_replay'] is not False or
                         result['heartbeat_count'] < 1 or
-                        _count(schema.STAGE + '.' + stage_name) != 2 or
+                        _count(schema.STAGE + '.' + stage_name) != expected_stage_rows or
                         _count(schema.CUSTOMER_TARGET + '.region_counts') != expected_final or
                         _count(schema.RUNTIME + '.batch_ledger') != expected_ledger or
                         _count(schema.TARGET + '.copied') != 0 or
@@ -258,7 +262,7 @@ def run(manifest_path, fmt, *, publish=False):
                         verified['run_id'] != ready['run_id'] or
                         verified['task_id'] != ready['task_id'] or
                         verified['stage'] != 'INDEPENDENT_PASS' or
-                        verified['rows'] != 2 or
+                        verified['rows'] != expected_stage_rows or
                         verified['publication_attempts'] != expected_ledger or
                         verified['final_receipts'] != expected_ledger or
                         (publish and verified.get('reconciliation') != 'HUMAN_CONFIRMED')):
@@ -292,9 +296,10 @@ def run(manifest_path, fmt, *, publish=False):
                 schema.verify_grants(())
                 clean = True
                 return {'status': ('P4_CUSTOMER_FINAL_PASS' if publish else
+                                   'P4_DECIMAL_STAGE_PASS' if decimal else
                                    'P4_CUSTOMER_STAGE_PASS'), 'format': fmt,
                         'run_id': ready['run_id'], 'task_id': ready['task_id'],
-                        'grant': 'CONSUMED', 'staging_rows': 2,
+                        'grant': 'CONSUMED', 'staging_rows': expected_stage_rows,
                         'verifier': 'INDEPENDENT_PASS',
                         'final_rows': expected_final,
                         'ledger_rows': expected_ledger,
@@ -347,9 +352,12 @@ if __name__ == '__main__':
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--format', choices=('CSV', 'XLSX'), required=True)
     parser.add_argument('--publish', action='store_true')
+    parser.add_argument('--profile', choices=('customer', 'decimal'),
+                        default='customer')
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.manifest, args.format, publish=args.publish),
+        print(json.dumps(run(args.manifest, args.format, publish=args.publish,
+                             decimal=args.profile == 'decimal'),
                          sort_keys=True))
     except (RuntimeError, OSError, ValueError, KeyError,
             subprocess.SubprocessError) as error:

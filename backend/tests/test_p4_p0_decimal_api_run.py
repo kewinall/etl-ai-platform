@@ -5,7 +5,8 @@ from uuid import uuid4
 import pytest
 import test_execution_reviews
 import test_p3_candidates
-from app import p4_staging_attempt, p4_write_intent, queue
+from app import p4_staging_attempt, p4_staging_verification, p4_write_intent, queue
+from app.contracts import DomainError
 from app.db import connect
 from app.parse_worker import run_once
 from test_auth import admin, auth_env
@@ -155,5 +156,51 @@ def test_decimal_run_can_wait_without_consuming_grant(
             WHERE run_id=%s''', (prepared['run']['id'],)).fetchone()['n']
     assert grant['state'] == 'ISSUED'
     assert stage == 0
+    prepared['owner'].close()
+    prepared['operator'].close()
+
+
+@pytest.mark.parametrize('fmt', ['CSV', 'XLSX'])
+def test_decimal_stage_receipt_requires_exact_pinned_verifier(
+        review_project, tmp_path, admin, monkeypatch, fmt):
+    prepared = prepare_decimal_run(review_project, tmp_path, admin,
+                                   monkeypatch, fmt)
+    task, bundle = prepared['task'], prepared['bundle']
+    manifest = bundle['manifest']
+    facts = {
+        'profile': p4_staging_verification.DECIMAL_PROFILE,
+        'run_id': prepared['run']['id'], 'task_id': str(task['id']),
+        'epoch': task['epoch'], 'intent_id': prepared['intent']['intent_id'],
+        'staging_manifest_digest': manifest['manifest_digest'],
+        'bound_hpl_sha256': manifest['bound_hpl_sha256'],
+        'staging_table': manifest['staging_table'],
+        'hop_output_rows': 5, 'verifier_rows': 5,
+        'value_oracle': 'PASS', 'read_only': True,
+        'final_write': False, 'verifier_role': 'etl_ai_trial_verifier',
+        'verifier_image_sha256': p4_staging_verification.IMAGE_SHA256,
+        'verifier_program_sha256':
+        p4_staging_verification.DECIMAL_PROGRAM_SHA256,
+    }
+    monkeypatch.setenv('ETL_AI_P4_STAGE_RECEIPT', 'enabled')
+    for changed in ({'verifier_rows': 4}, {'final_write': True},
+                    {'verifier_program_sha256':
+                     p4_staging_verification.CUSTOMER_PROGRAM_SHA256}):
+        with pytest.raises(DomainError):
+            p4_staging_verification.record(
+                task['id'], task['worker_id'], task['epoch'],
+                task['lease_token'], {**facts, **changed})
+    receipt = p4_staging_verification.record(
+        task['id'], task['worker_id'], task['epoch'],
+        task['lease_token'], facts)
+    assert receipt['status'] == 'STAGING_VERIFIED'
+    assert receipt['external_result'] == 'UNKNOWN'
+    with connect() as db:
+        stored = db.execute('''SELECT verifier_profile,verifier_rows,evidence
+            FROM execution_staging_verifications WHERE run_id=%s''',
+            (prepared['run']['id'],)).fetchone()
+        assert stored['verifier_profile'] == facts['profile']
+        assert stored['verifier_rows'] == 5 and stored['evidence'] == facts
+        assert db.execute('''SELECT count(*) n FROM execution_publication_attempts
+            WHERE run_id=%s''', (prepared['run']['id'],)).fetchone()['n'] == 0
     prepared['owner'].close()
     prepared['operator'].close()

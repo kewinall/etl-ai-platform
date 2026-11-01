@@ -38,7 +38,8 @@ START_RESERVE_KIB = 13 * 1024 * 1024 // 2
 
 def fixture_stage_tables(db, schema_name='p4_run_recovery'):
     """Use the production row validator against the isolated PG fixture."""
-    if schema_name not in {'p4_run_recovery', 'p4_customer_stage'}:
+    if schema_name not in {'p4_run_recovery', 'p4_customer_stage',
+                           'p4_decimal_stage'}:
         raise ValueError('isolated P4 stage schema invalid')
     result = subprocess.run(
         ['docker', 'exec', '-e', 'PGOPTIONS=-csearch_path=' + schema_name,

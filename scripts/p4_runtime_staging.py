@@ -15,7 +15,7 @@ from pathlib import Path
 import p4_runtime_schema as schema
 import p4_runtime_secrets as private
 import p4_runtime_stage_table as table_gate
-from p4_runtime_customer_profile import CUSTOMER, SYNTHETIC, profile
+from p4_runtime_customer_profile import CUSTOMER, DECIMAL, SYNTHETIC, profile
 from p4_verifier_probe import IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,9 +24,12 @@ VERIFIER_DIGEST = 'fa87c736b3a61594c7c0df2ee7f8cc9709c3fefb7722303def97e9c205b2a
 PROFILE = 'P4_RUN_SYNTHETIC_V1'
 CUSTOMER_VERIFIER_SOURCE = ROOT / 'scripts' / 'P4RuntimeCustomerStageVerifier.java'
 CUSTOMER_VERIFIER_DIGEST = '98c1ace6c2db46bfbf74cc4b13373626249cfe6e0fd97c2bf31025f0f22ce3b7'
+DECIMAL_VERIFIER_SOURCE = ROOT / 'scripts' / 'P4RuntimeDecimalStageVerifier.java'
+DECIMAL_VERIFIER_DIGEST = 'ae4ac3032b160d5117881c0f16045a96bb100d86dc21530fb364c59bc9a871bb'
 VERIFIERS = {
     SYNTHETIC: (VERIFIER_SOURCE, VERIFIER_DIGEST, 1, 1),
     CUSTOMER: (CUSTOMER_VERIFIER_SOURCE, CUSTOMER_VERIFIER_DIGEST, 5, 2),
+    DECIMAL: (DECIMAL_VERIFIER_SOURCE, DECIMAL_VERIFIER_DIGEST, 5, 5),
 }
 
 
