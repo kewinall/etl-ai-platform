@@ -3,7 +3,7 @@ COMPOSE := docker compose -p $(COMPOSE_PROJECT_NAME) -f compose.yaml
 PYTHON_IMAGE := python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159
 BACKEND_RUN := docker run --rm --network host -v $(CURDIR)/backend:/work/backend:Z -v $(CURDIR)/scripts:/work/scripts:ro,z -v $(CURDIR)/contracts:/work/contracts:ro,z -w /work $(PYTHON_IMAGE)
 
-.PHONY: probe-p4-runtime-stage-table probe-p4-runtime-final test-p4-runtime-api-run-vertica test-p4-runtime-api-absent-vertica test-p4-runtime-api-lost-ack-vertica test-p4-customer-stage-vertica test-p4-customer-final-vertica test-p4-decimal-stage-vertica test-p4-decimal-final-vertica
+.PHONY: probe-p4-runtime-stage-table probe-p4-runtime-final test-p4-runtime-api-run-vertica test-p4-runtime-api-absent-vertica test-p4-runtime-api-lost-ack-vertica test-p4-customer-stage-vertica test-p4-customer-final-vertica test-p4-customer-false-oracle-vertica test-p4-decimal-stage-vertica test-p4-decimal-final-vertica
 
 .PHONY: preflight check test-p1 build build-model build-proxy test-model-boundary test-proxy-policy test-hop-source test-hop-select test-hop-filter test-hop-sort test-hop-numeric-cast test-hop-typed-source test-hop-temporal-cast test-hop-typed-filter test-hop-typed-sort test-hop-cast-matrix test-hop-composed test-hop-linear test-hop-append-draft test-hop-fixed-drafts test-hop-staging test-hop-staging-vertica test-p4-api-run-vertica test-p4-runtime-secrets provision-p4-trial-roles test-p4-runtime-schema provision-p4-runtime-schema test-p4-vertica-backup backup-p4-vertica test-p4-vertica-restore-check restore-check-p4-vertica test-hop-sandbox test-hop-real test-hop-tempdb test-hop-aggregate test-hop-dedup test-hop-join deploy-trial smoke-p1 smoke-p3-model smoke-p3-queue backup-verify rollback-trial
 
@@ -115,6 +115,9 @@ test-p4-customer-stage-vertica:
 
 test-p4-customer-final-vertica:
 	python3 scripts/test_p4_customer_stage_vertica.py --format "$(FORMAT)" --publish --manifest "$(MANIFEST)"
+
+test-p4-customer-false-oracle-vertica:
+	python3 scripts/test_p4_customer_stage_vertica.py --format "$(FORMAT)" --false-oracle --manifest "$(MANIFEST)"
 
 test-p4-decimal-stage-vertica:
 	python3 scripts/test_p4_customer_stage_vertica.py --format "$(FORMAT)" --profile decimal --manifest "$(MANIFEST)"

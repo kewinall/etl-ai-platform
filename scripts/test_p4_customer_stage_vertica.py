@@ -37,9 +37,12 @@ ROOT = Path(__file__).resolve().parents[1]
 START_RESERVE_KIB = 13 * 1024 * 1024 // 2
 
 
-def run(manifest_path, fmt, *, publish=False, decimal=False):
+def run(manifest_path, fmt, *, publish=False, decimal=False,
+        false_oracle=False):
     if fmt not in {'CSV', 'XLSX'}:
         raise RuntimeError('P0 customer source format invalid')
+    if false_oracle and (decimal or publish):
+        raise RuntimeError('P4 false oracle requires customer staging only')
     source_kind = 'decimal' if decimal else 'customer'
     expected_stage_rows = 5 if decimal else 2
     final_table = (schema.DECIMAL_TARGET + '.raw_rows' if decimal else
@@ -70,6 +73,7 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
     ready = None
     stage_name = None
     clean = False
+    mutated = False
     stop_watch = threading.Event()
     violation = threading.Event()
     minimum = memory_kib()
@@ -128,7 +132,7 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                    '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled',
                    '-e', 'ETL_AI_P4_RECONCILE_OBSERVER=enabled'] if publish else []),
                 test_image, 'python', 'tests/p4_' + source_kind + '_stage_fixture.py',
-                fmt, 'publish' if publish else 'stage'],
+                fmt, 'publish' if publish else 'negative' if false_oracle else 'stage'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, bufsize=1)
             ready = line(fixture_process, 180)['ready']
@@ -183,18 +187,78 @@ def run(manifest_path, fmt, *, publish=False, decimal=False):
                     return stage_table.provision(scope, envelope, members, check)
 
                 def stage(scope, envelope, members, check):
-                    return staging.stage(vnet, scope, envelope, members, check)
+                    nonlocal mutated
+                    if not false_oracle:
+                        return staging.stage(vnet, scope, envelope, members, check)
+                    original = staging._container
+
+                    def alter_after_hop(args, password, *, timeout):
+                        nonlocal mutated
+                        result = original(args, password, timeout=timeout)
+                        if '/runner.py' in args:
+                            if mutated:
+                                raise RuntimeError('P4 false oracle mutation repeated')
+                            roles.admin('UPDATE ' + schema.STAGE + '.' + stage_name +
+                                        " SET c0002=2 WHERE c0001='北區'; COMMIT;",
+                                        private_sql=True)
+                            mutated = True
+                        return result
+
+                    with patch.object(staging, '_container', side_effect=alter_after_hop):
+                        return staging.stage(vnet, scope, envelope, members, check)
 
                 with patch.object(schema, 'expected_stage_tables',
                                   lambda: fixture_stage_tables(
                                       db, 'p4_' + source_kind + '_stage')):
-                    result = controller.run_one(
-                        bridge, gate, provision, stage,
-                        publish=(lambda scope, reservation, check:
-                                 final_ledger.publish_once(vnet, scope, reservation,
-                                                           check)) if publish else None,
-                        stage_only=not publish)
+                    try:
+                        result = controller.run_one(
+                            bridge, gate, provision, stage,
+                            publish=(lambda scope, reservation, check:
+                                     final_ledger.publish_once(vnet, scope, reservation,
+                                                               check)) if publish else None,
+                            stage_only=not publish)
+                    except RuntimeError as failure:
+                        if not false_oracle or str(failure) != (
+                                'P4 runtime stage container failed; output withheld'):
+                            raise
+                        result = None
                 pulse()
+                if false_oracle:
+                    wrong = roles.admin(
+                        "SELECT c0001||'|'||CAST(c0002 AS INT) FROM " + schema.STAGE + '.' +
+                        stage_name + ' ORDER BY c0001;')
+                    if (not mutated or result is not None or
+                            wrong.splitlines() != ['北區|2', '南區|2'] or
+                            _count(schema.RUNTIME + '.batch_ledger') != 0 or
+                            _count(schema.CUSTOMER_TARGET + '.region_counts') != 0 or
+                            _count(schema.DECIMAL_TARGET + '.raw_rows') != 0):
+                        raise RuntimeError('P4 false COUNT_ROWS rejection not established')
+                    fixture_process.stdin.write(json.dumps({
+                        'command': 'done', 'task_id': ready['task_id']}) + '\n')
+                    fixture_process.stdin.flush()
+                    verified = line(fixture_process, 30)['verified']
+                    fixture_process.wait(timeout=30)
+                    if (fixture_process.returncode != 0 or
+                            verified['stage'] != 'INDEPENDENT_REJECTED' or
+                            verified['publication_attempts'] != 0 or
+                            verified['final_receipts'] != 0):
+                        raise RuntimeError('P4 false oracle PostgreSQL state invalid')
+                    roles.admin('DROP TABLE ' + schema.STAGE + '.' + stage_name + ';',
+                                private_sql=True)
+                    if (stage_table._grant_rows(stage_name) or
+                            _count(schema.RUNTIME + '.batch_ledger') != 0 or
+                            _count(schema.CUSTOMER_TARGET + '.region_counts') != 0):
+                        raise RuntimeError('P4 false oracle cleanup failed')
+                    schema.verify_grants(())
+                    clean = True
+                    return {'status': 'P4_CUSTOMER_FALSE_ORACLE_REJECTED',
+                            'format': fmt, 'run_id': ready['run_id'],
+                            'task_id': ready['task_id'], 'staging_rows': 2,
+                            'final_rows': 0, 'ledger_rows': 0,
+                            'publication_attempts': 0, 'final_receipts': 0,
+                            'automatic_replay': False, 'cleanup': 'VERIFIED',
+                            'source_backup_id': backup['id'],
+                            'minimum_available_gib': round(minimum / 1024**2, 2)}
                 expected_final = expected_stage_rows if publish else 0
                 expected_ledger = 1 if publish else 0
                 if (not result['claimed'] or result['run_id'] != ready['run_id'] or
@@ -361,12 +425,14 @@ if __name__ == '__main__':
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--format', choices=('CSV', 'XLSX'), required=True)
     parser.add_argument('--publish', action='store_true')
+    parser.add_argument('--false-oracle', action='store_true')
     parser.add_argument('--profile', choices=('customer', 'decimal'),
                         default='customer')
     args = parser.parse_args()
     try:
         print(json.dumps(run(args.manifest, args.format, publish=args.publish,
-                             decimal=args.profile == 'decimal'),
+                             decimal=args.profile == 'decimal',
+                             false_oracle=args.false_oracle),
                          sort_keys=True))
     except (RuntimeError, OSError, ValueError, KeyError,
             subprocess.SubprocessError) as error:

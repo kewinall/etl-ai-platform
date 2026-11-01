@@ -23,7 +23,7 @@ fmt = sys.argv[1]
 if fmt not in {'CSV', 'XLSX'}:
     raise SystemExit('fixed P0 source format required')
 mode = sys.argv[2] if len(sys.argv) > 2 else 'stage'
-if mode not in {'stage', 'publish'}:
+if mode not in {'stage', 'publish', 'negative'}:
     raise SystemExit('fixed P4 customer mode required')
 original = os.environ['ETL_AI_DATABASE_URL']
 with psycopg.connect(original) as conn:
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
         'identity_key_file': str(key)}}), flush=True)
     completion = json.loads(sys.stdin.readline())
     assert completion.get('command') == 'done' and completion.get('task_id') == task['id']
-    if mode == 'stage':
+    if mode in {'stage', 'negative'}:
         assert completion == {'command': 'done', 'task_id': task['id']}
     else:
         assert set(completion) == {'command', 'task_id', 'worker_id', 'epoch',
@@ -164,9 +164,12 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
             (run['id'],)).fetchone()
     assert grant['state'] == 'CONSUMED'
     assert queued['status'] == ('SUCCEEDED' if mode == 'publish' else 'RUNNING')
-    assert stage['verifier_profile'] == 'P4_RUN_CUSTOMER_COUNT_V1'
-    assert stage['hop_output_rows'] == stage['verifier_rows'] == 2
-    assert stage['evidence']['value_oracle'] == 'PASS'
+    if mode == 'negative':
+        assert stage is None
+    else:
+        assert stage['verifier_profile'] == 'P4_RUN_CUSTOMER_COUNT_V1'
+        assert stage['hop_output_rows'] == stage['verifier_rows'] == 2
+        assert stage['evidence']['value_oracle'] == 'PASS'
     expected = 1 if mode == 'publish' else 0
     assert publication == final == expected
     if mode == 'publish':
@@ -179,7 +182,8 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
         assert final_row is None
     print(json.dumps({'verified': {'format': fmt, 'run_id': run['id'],
         'task_id': task['id'], 'grant': grant['state'],
-        'stage': 'INDEPENDENT_PASS', 'rows': 2,
+        'stage': 'INDEPENDENT_REJECTED' if mode == 'negative' else 'INDEPENDENT_PASS',
+        'rows': 2,
         'publication_attempts': publication, 'final_receipts': final,
         'external_result': 'UNKNOWN',
         'reconciliation': 'HUMAN_CONFIRMED' if mode == 'publish' else None}}),
