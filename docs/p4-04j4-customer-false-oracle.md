@@ -18,3 +18,11 @@ result is `P4_CUSTOMER_FALSE_ORACLE_REJECTED` with final=0, ledger=0,
 publication attempts=0, final receipts=0 and cleanup VERIFIED. The lab must
 finish stopped at its original 8/16 GiB limits. Unexpected failures retain
 their physical scene; no automatic replay is allowed.
+
+The first XLSX attempt at commit `b548822` stopped before the lab started:
+the disposable PostgreSQL fixture temporarily reduced host available memory
+below the earlier 6.5 GiB startup gate. It did not execute Hop or write
+Vertica, so it is not an acceptance result. The isolated test harness now
+requires 6 GiB before start, at least 3.5 GiB during startup, and enforces a
+3 GiB live floor throughout. This changes only the test's admission threshold;
+the fixed 6 GiB lab cap, 20 GiB disk floor and fail-stop watcher remain.

@@ -34,7 +34,10 @@ from test_p4_runtime_api_run_vertica import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-START_RESERVE_KIB = 13 * 1024 * 1024 // 2
+# The lab is capped at 6 GiB, and its observed additional host use is much
+# lower. Reserve 6 GiB before starting; the live watcher still enforces the
+# 3 GiB hard floor and the startup check requires another 512 MiB margin.
+START_RESERVE_KIB = 6 * 1024 * 1024
 
 
 def run(manifest_path, fmt, *, publish=False, decimal=False,
