@@ -13,10 +13,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import p4_final_ledger as final
 import p4_host_controller as controller
+import p4_reconciliation_host as reconciliation
 import p4_runtime_final_ledger as final_ledger
 import p4_runtime_roles as roles
 import p4_runtime_schema as schema
+import p4_runtime_secrets as private
 import p4_runtime_stage_table as stage_table
 import p4_runtime_staging as staging
 from p4_verifier_probe import FLOOR_KIB, LAB, inspect, memory_kib
@@ -117,7 +120,8 @@ def run(manifest_path, fmt, *, publish=False):
                 '-e', 'ETL_AI_P4_STAGING_PREPARE=enabled',
                 '-e', 'ETL_AI_P4_STAGE_RECEIPT=enabled',
                 *(['-e', 'ETL_AI_P4_PUBLICATION_ATTEMPT=enabled',
-                   '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled'] if publish else []),
+                   '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled',
+                   '-e', 'ETL_AI_P4_RECONCILE_OBSERVER=enabled'] if publish else []),
                 test_image, 'python', 'tests/p4_customer_stage_fixture.py',
                 fmt, 'publish' if publish else 'stage'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -209,10 +213,43 @@ def run(manifest_path, fmt, *, publish=False):
                         "' ORDER BY _etl_row_seq;")
                     if rows.splitlines() != ['北區|1|1', '南區|2|2']:
                         raise RuntimeError('P4 customer final value oracle failed')
-                fixture_process.stdin.write(json.dumps({
-                    'command': 'done', 'task_id': ready['task_id']}) + '\n')
+                    contract = bridge.reservation['contract']
+                    password = private.read('runner')
+                    try:
+                        duplicate = final._java(
+                            vnet, final.writer_container_name(ready['task_id']),
+                            final._fixed_source('P4CustomerFinalWriter.java',
+                                                final_ledger.CUSTOMER_WRITER_DIGEST),
+                            [ready['run_id'], contract['scope_key'], stage_name],
+                            'runner', password)
+                    finally:
+                        password = b''
+                    if (duplicate != {'status': 'ALREADY_PUBLISHED'} or
+                            _count(schema.CUSTOMER_TARGET + '.region_counts') != 2 or
+                            _count(schema.RUNTIME + '.batch_ledger') != 1):
+                        raise RuntimeError('P4 customer duplicate write was not blocked')
+                completion = {'command': 'done', 'task_id': ready['task_id']}
+                if publish:
+                    completion.update(worker_id=bridge.claimed['worker_id'],
+                                      epoch=bridge.claimed['epoch'],
+                                      lease_token=bridge.claimed['lease_token'])
+                fixture_process.stdin.write(json.dumps(completion) + '\n')
                 fixture_process.stdin.flush()
-                verified = line(fixture_process, 30)['verified']
+                if publish:
+                    request = line(fixture_process, 30)['reconciliation_ready']
+                    if request['task_id'] != ready['task_id']:
+                        raise RuntimeError('P4 customer reconciliation request changed')
+                    forbidden = lambda: (_ for _ in ()).throw(
+                        RuntimeError('P0 verifier credential must not be read'))
+                    proof = reconciliation.observe_committed(
+                        bridge, ready['task_id'], vnet, forbidden)
+                    fixture_process.stdin.write(json.dumps({
+                        'command': 'observed', 'proof_id': proof['proof_id'],
+                        'proof_digest': proof['evidence_digest']}) + '\n')
+                    fixture_process.stdin.flush()
+                    verified = line(fixture_process, 30)['verified']
+                else:
+                    verified = line(fixture_process, 30)['verified']
                 fixture_process.wait(timeout=30)
                 if (fixture_process.returncode != 0 or
                         verified['run_id'] != ready['run_id'] or
@@ -220,7 +257,8 @@ def run(manifest_path, fmt, *, publish=False):
                         verified['stage'] != 'INDEPENDENT_PASS' or
                         verified['rows'] != 2 or
                         verified['publication_attempts'] != expected_ledger or
-                        verified['final_receipts'] != expected_ledger):
+                        verified['final_receipts'] != expected_ledger or
+                        (publish and verified.get('reconciliation') != 'HUMAN_CONFIRMED')):
                     raise RuntimeError('P4 customer PostgreSQL receipt invalid')
                 if publish:
                     roles.admin("DELETE FROM " + schema.CUSTOMER_TARGET +
@@ -258,6 +296,8 @@ def run(manifest_path, fmt, *, publish=False):
                         'final_rows': expected_final,
                         'ledger_rows': expected_ledger,
                         'publication_attempts': expected_ledger,
+                        'duplicate': 'ALREADY_PUBLISHED' if publish else None,
+                        'reconciliation': 'HUMAN_CONFIRMED' if publish else None,
                         'automatic_replay': False, 'cleanup': 'VERIFIED',
                         'minimum_available_gib': round(minimum / 1024**2, 2),
                         'source_backup_id': backup['id']}
