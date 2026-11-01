@@ -24,6 +24,14 @@ import p4_runtime_customer_profile as profiles
 import p4_runtime_schema as schema
 import p4_runtime_stage_table as stage
 import p4_runtime_staging as staging
+from test_p4_api_run_vertica import FixtureGate
+
+
+def test_decimal_isolated_gate_accepts_only_pinned_fixture_schema():
+    assert FixtureGate('isolated-db', 'p4_decimal_stage').schema_name == (
+        'p4_decimal_stage')
+    with pytest.raises(ValueError, match='fixture schema invalid'):
+        FixtureGate('isolated-db', 'public')
 
 
 @pytest.mark.parametrize('fmt', ['CSV', 'XLSX'])

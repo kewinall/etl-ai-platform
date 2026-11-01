@@ -146,7 +146,8 @@ class FixtureGate:
 
     def __init__(self, db, schema_name='p4_run_recovery'):
         self.db = db
-        if schema_name not in {'p4_run_recovery', 'p4_customer_stage'}:
+        if schema_name not in {'p4_run_recovery', 'p4_customer_stage',
+                               'p4_decimal_stage'}:
             raise ValueError('isolated P4 fixture schema invalid')
         self.schema_name = schema_name
 

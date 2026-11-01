@@ -32,3 +32,11 @@ the failure scene for independent reconciliation; it never retries Hop.
 This stage result does not close P0 T03. The decimal final/ledger writer,
 independent committed final readback, string/aggregate oracles, and T04
 negative cases remain for later verified batches.
+
+The first CSV physical attempt was refused before stage creation because the
+isolated `FixtureGate` did not yet allow `p4_decimal_stage`. The lab returned
+to its original stopped limits. The post-failure offline archive
+`8f15af30cb4141e49b4bcc51f96697df` booted in an independent no-network
+clone with baseline counts `[9,7,10,6,2,0,0,0,0]`, matching the pre-attempt
+backup. The isolated gate allowlist was then corrected and covered by a
+regression test. This failed attempt is not counted as a staging pass.
