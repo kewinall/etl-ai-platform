@@ -241,8 +241,11 @@ def run(manifest_path, fmt, *, publish=False):
                         raise RuntimeError('P4 customer reconciliation request changed')
                     forbidden = lambda: (_ for _ in ()).throw(
                         RuntimeError('P0 verifier credential must not be read'))
-                    proof = reconciliation.observe_committed(
-                        bridge, ready['task_id'], vnet, forbidden)
+                    with patch.object(schema, 'expected_stage_tables',
+                                      lambda: fixture_stage_tables(
+                                          db, 'p4_customer_stage')):
+                        proof = reconciliation.observe_committed(
+                            bridge, ready['task_id'], vnet, forbidden)
                     fixture_process.stdin.write(json.dumps({
                         'command': 'observed', 'proof_id': proof['proof_id'],
                         'proof_digest': proof['evidence_digest']}) + '\n')
