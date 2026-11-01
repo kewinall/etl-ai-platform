@@ -132,7 +132,7 @@ def run_bound_worker(network, root, record, password, worker):
     folder = root / 'csv-bound'
     folder.mkdir(mode=0o755)
     manifest = {key: value for key, value in record.items()
-                if key not in {'source_row_count', 'target_spec'}}
+                if key != 'source_row_count'}
     source = (root / 'csv' / 'source').read_bytes()
     (folder / 'bound.hpl').write_bytes((root / 'csv' / 'bound.hpl').read_bytes())
     (folder / 'source-01').write_bytes(source)

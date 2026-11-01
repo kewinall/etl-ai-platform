@@ -14,6 +14,7 @@ from pathlib import Path
 
 import p4_runtime_roles as roles
 import p4_runtime_secrets as private
+from p4_runtime_customer_profile import COLUMNS, profile
 from p4_verifier_probe import FLOOR_KIB, LAB, inspect, memory_kib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,7 +142,7 @@ def stage_tables_from_rows(rows):
                     manifest['run_id'] != run_id or
                     manifest['staging_schema'] != STAGE or
                     manifest['staging_table'] != table or
-                    manifest['staging_columns'] != STAGE_BINDINGS or
+                    manifest['staging_columns'] != COLUMNS[profile(manifest)] or
                     manifest['staging_only'] is not True or
                     manifest['final_write_authorized'] is not False or
                     manifest['manifest_digest'] != row['manifest_digest'] or

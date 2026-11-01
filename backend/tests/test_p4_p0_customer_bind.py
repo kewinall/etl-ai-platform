@@ -67,6 +67,8 @@ def test_p0_customer_candidate_binds_five_rows_to_single_runtime_stage(fmt):
     assert manifest['source_bindings'][0]['source_row_count'] == 5
     assert bound['source_bindings'][0]['source_row_count'] == 5
     assert bound['source_bindings'][0]['source_sha256'] == SOURCE_SHA[fmt]
+    assert bound['target_spec'] == manifest['target_spec']
+    assert bound['target_digest'] == digest(bound['target_spec'])
     assert bound['staging_columns'] == [
         {'position': 1, 'stream_name': 'region', 'staging_column': 'c0001'},
         {'position': 2, 'stream_name': 'n_customers', 'staging_column': 'c0002'},

@@ -29,9 +29,19 @@ def example():
         'run_id': run_id, 'staging_schema': schema.STAGE,
         'staging_table': 'stg_' + run_id.replace('-', ''),
         'staging_columns': stage.EXPECTED_COLUMNS,
+        'target_spec': {'connection_ref': 'aiserver_trial',
+                        'schema_name': 'etl_ai_p4_synthetic',
+                        'table_name': 'copied', 'mode': 'APPEND',
+                        'error_policy': 'REJECT_BATCH',
+                        'fields': [{'name': 'id', 'type': 'STRING'},
+                                   {'name': 'amount', 'type': 'DECIMAL',
+                                    'precision': 18, 'scale': 2}]},
         'staging_only': True, 'final_write_authorized': False,
         'bound_hpl_sha256': hashlib.sha256(hpl).hexdigest(),
     }
+    manifest['target_digest'] = hashlib.sha256(json.dumps(
+        manifest['target_spec'], sort_keys=True, separators=(',', ':'),
+        ensure_ascii=False).encode()).hexdigest()
     manifest['manifest_digest'] = hashlib.sha256(json.dumps(
         manifest, sort_keys=True, separators=(',', ':'),
         ensure_ascii=False).encode()).hexdigest()

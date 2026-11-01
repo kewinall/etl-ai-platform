@@ -142,3 +142,38 @@ def test_runtime_receipt_binds_dedicated_verifier_to_immutable_stage(
             (run['id'],)).fetchone()
         assert stored['verifier_program_sha256'] == verification.RUNTIME_PROGRAM_SHA256
         assert stored['evidence'] == facts
+
+
+def test_customer_staging_receipt_requires_matching_profile_and_manifest():
+    from uuid import uuid4
+
+    task_id = uuid4()
+    facts = {'profile': verification.CUSTOMER_PROFILE,
+             'run_id': str(uuid4()), 'task_id': str(task_id), 'epoch': 1,
+             'intent_id': str(uuid4()), 'staging_manifest_digest': 'a' * 64,
+             'bound_hpl_sha256': 'b' * 64,
+             'staging_table': '', 'hop_output_rows': 2, 'verifier_rows': 2,
+             'value_oracle': 'PASS', 'read_only': True, 'final_write': False,
+             'verifier_role': 'etl_ai_trial_verifier',
+             'verifier_image_sha256': verification.IMAGE_SHA256,
+             'verifier_program_sha256': verification.CUSTOMER_PROGRAM_SHA256}
+    facts['staging_table'] = 'stg_' + facts['run_id'].replace('-', '')
+    target = {'connection_ref': 'aiserver_trial',
+              'schema_name': 'etl_ai_p4_customer', 'table_name': 'region_counts',
+              'mode': 'APPEND', 'error_policy': 'REJECT_BATCH',
+              'fields': [{'name': 'region', 'type': 'STRING', 'nullable': False},
+                         {'name': 'n_customers', 'type': 'INT64', 'nullable': False}]}
+    manifest = {'target_spec': target, 'target_digest': digest(target),
+                'source_bindings': [{
+        'source_row_count': 5,
+        'source_sha256': '47e92cd7ef5f51774e1eb11006e654dcf98505495495334c8b1f59252d6659af'}]}
+    assert verification.validate(facts, task_id, 1, 'etl_ai_p4_stage') == facts
+    assert verification._profile_matches_manifest(facts, manifest)
+    for changed in ({'verifier_rows': 1}, {'profile': verification.PROFILE},
+                    {'verifier_program_sha256': verification.RUNTIME_PROGRAM_SHA256}):
+        with pytest.raises(DomainError):
+            verification.validate({**facts, **changed}, task_id, 1,
+                                  'etl_ai_p4_stage')
+    assert not verification._profile_matches_manifest(
+        facts, {**manifest, 'source_bindings': [{**manifest['source_bindings'][0],
+                                                'source_row_count': 4}]})

@@ -13,12 +13,21 @@ from app.events import emit
 from app.identity import token_digest
 
 PROFILE = 'P4_RUN_SYNTHETIC_V1'
+CUSTOMER_PROFILE = 'P4_RUN_CUSTOMER_COUNT_V1'
 IMAGE_SHA256 = '4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4'
 PROGRAM_SHA256 = '69830e5a05a44ca8e9946d6ff7fa138d1103c684d6ab0b94aecbc124e86312ca'
 RUNTIME_PROGRAM_SHA256 = 'fa87c736b3a61594c7c0df2ee7f8cc9709c3fefb7722303def97e9c205b2ae5a'
+CUSTOMER_PROGRAM_SHA256 = '98c1ace6c2db46bfbf74cc4b13373626249cfe6e0fd97c2bf31025f0f22ce3b7'
+CUSTOMER_SOURCE_SHA = frozenset({
+    '47e92cd7ef5f51774e1eb11006e654dcf98505495495334c8b1f59252d6659af',
+    '15ea35286f4664063b6fb0df655c7b96578285e9d9b03e3cd074f93ff48b1641',
+})
 VERIFIERS = {
-    'etl_ai_p4_trial': ('etl_ai_p0_verifier', PROGRAM_SHA256),
-    'etl_ai_p4_stage': ('etl_ai_trial_verifier', RUNTIME_PROGRAM_SHA256),
+    'etl_ai_p4_trial': {PROFILE: ('etl_ai_p0_verifier', PROGRAM_SHA256)},
+    'etl_ai_p4_stage': {
+        PROFILE: ('etl_ai_trial_verifier', RUNTIME_PROGRAM_SHA256),
+        CUSTOMER_PROFILE: ('etl_ai_trial_verifier', CUSTOMER_PROGRAM_SHA256),
+    },
 }
 FIELDS = frozenset({
     'profile', 'run_id', 'task_id', 'epoch', 'intent_id',
@@ -37,10 +46,14 @@ def validate(evidence, task_id, epoch, staging_schema=None):
     """Accept a fixed oracle, then bind its identity to the sealed stage schema."""
     if not isinstance(evidence, dict) or set(evidence) != FIELDS:
         _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對證據格式不正確。')
-    if (evidence['profile'] != PROFILE or
+    if not isinstance(evidence['profile'], str):
+        _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對 profile 不正確。')
+    matching = any(
+        entry.get(evidence['profile']) == (
+            evidence['verifier_role'], evidence['verifier_program_sha256'])
+        for entry in VERIFIERS.values())
+    if (not matching or
             evidence['verifier_image_sha256'] != IMAGE_SHA256 or
-            (evidence['verifier_role'], evidence['verifier_program_sha256']) not in
-            VERIFIERS.values() or
             evidence['value_oracle'] != 'PASS' or
             evidence['read_only'] is not True or
             evidence['final_write'] is not False or
@@ -49,7 +62,9 @@ def validate(evidence, task_id, epoch, staging_schema=None):
             type(evidence['hop_output_rows']) is not int or
             type(evidence['verifier_rows']) is not int or
             evidence['hop_output_rows'] < 0 or
-            evidence['hop_output_rows'] != evidence['verifier_rows']):
+            evidence['hop_output_rows'] != evidence['verifier_rows'] or
+            (evidence['profile'] == CUSTOMER_PROFILE and
+             evidence['verifier_rows'] != 2)):
         _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對證據與工作不一致。')
     for key in ('run_id', 'intent_id'):
         try:
@@ -66,9 +81,38 @@ def validate(evidence, task_id, epoch, staging_schema=None):
     if (staging_schema is not None and
             (staging_schema not in VERIFIERS or
              (evidence['verifier_role'], evidence['verifier_program_sha256']) !=
-             VERIFIERS[staging_schema])):
+             VERIFIERS[staging_schema].get(evidence['profile']))):
         _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對身分與 staging 目的地不一致。')
     return evidence
+
+
+def _profile_matches_manifest(evidence, manifest, stage_schema=None):
+    target = manifest.get('target_spec')
+    if not isinstance(target, dict):
+        return False
+    customer = (target.get('schema_name'), target.get('table_name')) == (
+        'etl_ai_p4_customer', 'region_counts')
+    if manifest.get('target_digest') != digest(target):
+        return False
+    if evidence['profile'] != CUSTOMER_PROFILE:
+        return (not customer and (stage_schema != 'etl_ai_p4_stage' or
+                (target.get('schema_name'), target.get('table_name')) ==
+                ('etl_ai_p4_synthetic', 'copied')))
+    fields = target.get('fields')
+    bindings = manifest.get('source_bindings')
+    return (customer and target.get('connection_ref') == 'aiserver_trial'
+            and target.get('mode') == 'APPEND'
+            and target.get('error_policy') == 'REJECT_BATCH'
+            and isinstance(fields, list) and len(fields) == 2
+            and all(isinstance(field, dict) for field in fields)
+            and [(field.get('name'), field.get('type'))
+                 for field in fields] == [
+                     ('region', 'STRING'), ('n_customers', 'INT64')]
+            and all(field.get('nullable') is False for field in fields)
+            and isinstance(bindings, list) and len(bindings) == 1
+            and isinstance(bindings[0], dict)
+            and bindings[0].get('source_row_count') == 5
+            and bindings[0].get('source_sha256') in CUSTOMER_SOURCE_SHA)
 
 
 def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
@@ -117,7 +161,9 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
                 manifest.get('staging_table') != evidence['staging_table'] or
                 manifest.get('staging_schema') != row['plan_stage_schema'] or
                 manifest.get('staging_only') is not True or
-                manifest.get('final_write_authorized') is not False):
+                manifest.get('final_write_authorized') is not False or
+                not _profile_matches_manifest(evidence, manifest,
+                                              row['plan_stage_schema'])):
             _reject('P4_VERIFIER_SCOPE_CHANGED', 'staging 綁定內容已改變。')
         validate(evidence, task_id, epoch, row['plan_stage_schema'])
         if conn.execute('SELECT 1 FROM execution_staging_verifications WHERE intent_id=%s',
@@ -133,7 +179,7 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PASS',%s,%s)''',
                 (row['intent_id'], task['project_id'], row['run_id'], task_id,
                  epoch, worker_id, row['staging_manifest_digest'],
-                 row['bound_hpl_sha256'], PROFILE, IMAGE_SHA256,
+                 row['bound_hpl_sha256'], evidence['profile'], IMAGE_SHA256,
                  evidence['verifier_program_sha256'],
                  evidence['hop_output_rows'], evidence['verifier_rows'],
                  Jsonb(evidence), fingerprint))

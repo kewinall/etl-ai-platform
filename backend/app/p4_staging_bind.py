@@ -172,6 +172,7 @@ def bind_staging(plan: dict, sources: dict[str, bytes], candidate_hpl: bytes,
             'candidate_manifest_digest': candidate_manifest['manifest_digest'],
             'bound_hpl_sha256': sha256(bound_hpl).hexdigest(),
             'source_bindings': bindings, 'target_digest': candidate_manifest['target_digest'],
+            'target_spec': candidate_manifest['target_spec'],
             'staging_columns': columns,
             'staging_only': True, 'final_write_authorized': False}
     return bound_hpl, {**body, 'manifest_digest': digest(body)}

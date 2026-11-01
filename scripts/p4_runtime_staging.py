@@ -15,12 +15,19 @@ from pathlib import Path
 import p4_runtime_schema as schema
 import p4_runtime_secrets as private
 import p4_runtime_stage_table as table_gate
+from p4_runtime_customer_profile import CUSTOMER, SYNTHETIC, profile
 from p4_verifier_probe import IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFIER_SOURCE = ROOT / 'scripts' / 'P4RuntimeStageVerifier.java'
 VERIFIER_DIGEST = 'fa87c736b3a61594c7c0df2ee7f8cc9709c3fefb7722303def97e9c205b2ae5a'
 PROFILE = 'P4_RUN_SYNTHETIC_V1'
+CUSTOMER_VERIFIER_SOURCE = ROOT / 'scripts' / 'P4RuntimeCustomerStageVerifier.java'
+CUSTOMER_VERIFIER_DIGEST = '98c1ace6c2db46bfbf74cc4b13373626249cfe6e0fd97c2bf31025f0f22ce3b7'
+VERIFIERS = {
+    SYNTHETIC: (VERIFIER_SOURCE, VERIFIER_DIGEST, 1, 1),
+    CUSTOMER: (CUSTOMER_VERIFIER_SOURCE, CUSTOMER_VERIFIER_DIGEST, 5, 2),
+}
 
 
 def _network(network):
@@ -34,10 +41,11 @@ def _network(network):
         raise RuntimeError('P4 runtime network is not isolated with the lab')
 
 
-def _source():
-    if (not VERIFIER_SOURCE.is_file() or VERIFIER_SOURCE.is_symlink() or
-            VERIFIER_SOURCE.stat().st_size > 16 * 1024 or
-            hashlib.sha256(VERIFIER_SOURCE.read_bytes()).hexdigest() != VERIFIER_DIGEST):
+def _source(profile_name):
+    source, expected, _, _ = VERIFIERS[profile_name]
+    if (not source.is_file() or source.is_symlink() or
+            source.stat().st_size > 16 * 1024 or
+            hashlib.sha256(source.read_bytes()).hexdigest() != expected):
         raise RuntimeError('fixed P4 runtime verifier source changed')
 
 
@@ -55,11 +63,13 @@ def _container(args, password, *, timeout):
 def stage(network, scope, envelope, members, pulse):
     """Execute Hop once and check the exact synthetic row with a separate role."""
     table = table_gate._destination(scope, envelope, members)
+    profile_name = profile(envelope['manifest'])
+    verifier_source, verifier_digest, input_count, output_count = VERIFIERS[profile_name]
     if schema.STAGE != scope['staging_schema']:
         raise RuntimeError('P4 runtime staging destination changed')
     table_gate._lab_gate()
     _network(network)
-    _source()
+    _source(profile_name)
     if not callable(pulse):
         raise TypeError('P4 heartbeat callback missing')
     pulse()
@@ -106,13 +116,14 @@ def stage(network, scope, envelope, members, pulse):
             hop.get('epoch') != scope['epoch'] or
             hop.get('staging_table') != table or
             hop.get('input_rows') != expected_rows or
-            hop.get('hop_output_rows') != 1 or
+            expected_rows != [input_count] or
+            hop.get('hop_output_rows') != output_count or
             hop.get('independent_verification') != 'PENDING' or
             hop.get('final_write') is not False):
         raise RuntimeError('P4 runtime Hop evidence rejected')
     table_gate._lab_gate()
     _network(network)
-    _source()
+    _source(profile_name)
     args = [
         'docker', 'run', '--rm', '-i', '--pull=never', '--name', name + '-verify',
         '--network', network, '--read-only', '--user', '10001:10001',
@@ -120,10 +131,10 @@ def stage(network, scope, envelope, members, pulse):
         '--pids-limit', '128', '--cap-drop', 'ALL',
         '--security-opt', 'no-new-privileges:true',
         '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700',
-        '-v', f'{VERIFIER_SOURCE}:/probe/{VERIFIER_SOURCE.name}:ro,z',
+        '-v', f'{verifier_source}:/probe/{verifier_source.name}:ro,z',
         '--entrypoint', 'java', IMAGE, '-Xmx192m', '-Duser.home=/tmp',
         '-Djava.net.preferIPv4Stack=true', '-cp',
-        '/opt/hop/lib/jdbc/vertica-jdbc.jar', '/probe/' + VERIFIER_SOURCE.name,
+        '/opt/hop/lib/jdbc/vertica-jdbc.jar', '/probe/' + verifier_source.name,
         table,
     ]
     password = private.read('verifier')
@@ -132,20 +143,21 @@ def stage(network, scope, envelope, members, pulse):
     finally:
         password = b''
     pulse()
-    if checked != {'staging_rows': 1, 'value_oracle': 'PASS', 'final_write': False}:
+    if checked != {'staging_rows': output_count, 'value_oracle': 'PASS',
+                   'final_write': False}:
         raise RuntimeError('P4 runtime independent oracle rejected')
     evidence = {
-        'profile': PROFILE, 'run_id': scope['run_id'],
+        'profile': profile_name, 'run_id': scope['run_id'],
         'task_id': scope['task_id'], 'epoch': scope['epoch'],
         'intent_id': envelope['intent_id'],
         'staging_manifest_digest': scope['staging_manifest_digest'],
         'bound_hpl_sha256': scope['bound_hpl_sha256'],
-        'staging_table': table, 'hop_output_rows': 1,
+        'staging_table': table, 'hop_output_rows': output_count,
         'verifier_rows': checked['staging_rows'], 'value_oracle': 'PASS',
         'read_only': True, 'final_write': False,
         'verifier_role': private.ROLES['verifier'],
         'verifier_image_sha256': IMAGE.removeprefix('sha256:'),
-        'verifier_program_sha256': VERIFIER_DIGEST,
+        'verifier_program_sha256': verifier_digest,
     }
     return {'run_id': scope['run_id'], 'task_id': scope['task_id'],
             'epoch': scope['epoch'], 'final_write': False,

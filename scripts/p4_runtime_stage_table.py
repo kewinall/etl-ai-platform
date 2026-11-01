@@ -13,12 +13,10 @@ from uuid import UUID
 import p4_runtime_roles as roles
 import p4_runtime_schema as schema
 import p4_runtime_secrets as private
+from p4_runtime_customer_profile import COLUMNS, SYNTHETIC, profile
 from p4_verifier_probe import FLOOR_KIB, inspect, memory_kib
 
-EXPECTED_COLUMNS = [
-    {'position': 1, 'stream_name': 'id', 'staging_column': 'c0001'},
-    {'position': 2, 'stream_name': 'amount', 'staging_column': 'c0002'},
-]
+EXPECTED_COLUMNS = COLUMNS[SYNTHETIC]
 STAGE_DDL = ' (c0001 VARCHAR(4000), c0002 NUMERIC(18,2));'
 
 
@@ -36,7 +34,7 @@ def _destination(scope, envelope, members):
                 envelope['run_id'] != str(run) or
                 envelope['task_id'] != scope['task_id'] or
                 envelope['epoch'] != scope['epoch'] or
-                manifest['staging_columns'] != EXPECTED_COLUMNS or
+                manifest['staging_columns'] != COLUMNS[profile(manifest)] or
                 manifest['staging_only'] is not True or
                 manifest['final_write_authorized'] is not False or
                 manifest['manifest_digest'] != scope['staging_manifest_digest'] or
