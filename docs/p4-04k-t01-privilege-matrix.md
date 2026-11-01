@@ -25,3 +25,22 @@ compare P0 counts and the protected container/name/port/volume inventory.
 
 This closes only the bounded T01 privilege case. Other P0 oracle cases need
 their own new-platform evidence before P4 can be accepted.
+
+## Verified result
+
+Commit `675643e` passed GitLab pipeline #195 and was deployed as fixed release
+`20261101073344-b3025cf9`. Local checks passed 417 unit/contract tests,
+250 PostgreSQL integration tests and independent nonempty database and
+artifact restore. Post-deploy smoke reported eight services ready, 41 schema
+files and anonymous API 401; the queue stayed paused.
+
+Before the physical probe, offline backup
+`5f97bd79779c4f9bb6123ff7b8af7c54` independently boot-restored with no
+network. The dedicated-role probe returned `sqlstate_42501_denials=8`,
+`privilege_checks=26`, `protected_inventory=UNCHANGED`, minimum available
+memory 6.70 GiB. Afterward, offline backup
+`93a8db30bf1a40d69dbc44aa5ecb49e4` independently boot-restored the same
+P0/P4 counts `[9,7,10,6,3,0,0,0,0,0]` with no network. The lab finished
+stopped at original 8/16 GiB limits, eight platform services remained up,
+`aiserver_trial` remained ACTIVE and the live queue was paused with no
+RUNNING/UNKNOWN task. No automatic replay occurred.
