@@ -39,8 +39,8 @@
 使用者建立**空白 private** `kewinall/etl-ai-platform` GitHub repository 並提供 URL/存取權後，在具兩邊授權的主機：
 
 ```bash
-git clone ssh://git@127.0.0.1:2224/root/etl-ai-platform.git etl-ai-platform-transfer
-cd etl-ai-platform-transfer
+git clone --bare ssh://git@127.0.0.1:2224/root/etl-ai-platform.git etl-ai-platform-transfer.git
+cd etl-ai-platform-transfer.git
 git remote add github git@github.com:kewinall/etl-ai-platform.git
 git push github --all
 git push github --tags
