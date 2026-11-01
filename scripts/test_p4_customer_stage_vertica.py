@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import p4_host_controller as controller
+import p4_runtime_final_ledger as final_ledger
 import p4_runtime_roles as roles
 import p4_runtime_schema as schema
 import p4_runtime_stage_table as stage_table
@@ -33,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 START_RESERVE_KIB = 13 * 1024 * 1024 // 2
 
 
-def run(manifest_path, fmt):
+def run(manifest_path, fmt, *, publish=False):
     if fmt not in {'CSV', 'XLSX'}:
         raise RuntimeError('P0 customer source format invalid')
     if ROOT != Path('/home/homeadmin/projects/etl-ai-platform'):
@@ -115,7 +116,10 @@ def run(manifest_path, fmt):
                 '-e', 'ETL_AI_P4_WRITE_INTENT=enabled',
                 '-e', 'ETL_AI_P4_STAGING_PREPARE=enabled',
                 '-e', 'ETL_AI_P4_STAGE_RECEIPT=enabled',
-                test_image, 'python', 'tests/p4_customer_stage_fixture.py', fmt],
+                *(['-e', 'ETL_AI_P4_PUBLICATION_ATTEMPT=enabled',
+                   '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled'] if publish else []),
+                test_image, 'python', 'tests/p4_customer_stage_fixture.py',
+                fmt, 'publish' if publish else 'stage'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, bufsize=1)
             ready = line(fixture_process, 180)['ready']
@@ -154,6 +158,11 @@ def run(manifest_path, fmt):
                             schema.CUSTOMER_TARGET + '.region_counts',
                             schema.RUNTIME + '.fenced_runs'))):
                     raise RuntimeError('P4 customer physical baseline not empty')
+                generation = roles.admin(
+                    'SELECT generation FROM ' + schema.RUNTIME +
+                    ".write_guard WHERE scope='etl_ai_p4_customer.region_counts';")
+                if not generation.isdigit():
+                    raise RuntimeError('P4 customer guard baseline invalid')
                 schema.verify_grants(())
                 bridge = RunBridge(fixture, ready)
                 gate = FixtureGate(db, 'p4_customer_stage')
@@ -169,22 +178,37 @@ def run(manifest_path, fmt):
                 with patch.object(schema, 'expected_stage_tables',
                                   lambda: fixture_stage_tables(
                                       db, 'p4_customer_stage')):
-                    result = controller.run_one(bridge, gate, provision, stage,
-                                                stage_only=True)
+                    result = controller.run_one(
+                        bridge, gate, provision, stage,
+                        publish=(lambda scope, reservation, check:
+                                 final_ledger.publish_once(vnet, scope, reservation,
+                                                           check)) if publish else None,
+                        stage_only=not publish)
                 pulse()
+                expected_final = 2 if publish else 0
+                expected_ledger = 1 if publish else 0
                 if (not result['claimed'] or result['run_id'] != ready['run_id'] or
-                        result['publication_attempt'] != 'NOT_RESERVED' or
+                        result['publication_attempt'] != (
+                            'RESERVED' if publish else 'NOT_RESERVED') or
                         result['independent_verification'] != 'PASS' or
+                        (publish and result.get('independent_final_verification') != 'PASS') or
                         result['external_result'] != 'UNKNOWN' or
                         result['automatic_replay'] is not False or
                         result['heartbeat_count'] < 1 or
                         _count(schema.STAGE + '.' + stage_name) != 2 or
-                        any(_count(name) for name in (
-                            schema.RUNTIME + '.batch_ledger',
-                            schema.TARGET + '.copied',
-                            schema.CUSTOMER_TARGET + '.region_counts',
-                            schema.RUNTIME + '.fenced_runs'))):
+                        _count(schema.CUSTOMER_TARGET + '.region_counts') != expected_final or
+                        _count(schema.RUNTIME + '.batch_ledger') != expected_ledger or
+                        _count(schema.TARGET + '.copied') != 0 or
+                        _count(schema.RUNTIME + '.fenced_runs') != 0):
                     raise RuntimeError('P4 customer physical stage oracle failed')
+                if publish:
+                    rows = roles.admin(
+                        "SELECT region||'|'||n_customers||'|'||_etl_row_seq "
+                        'FROM ' + schema.CUSTOMER_TARGET + '.region_counts '
+                        "WHERE _etl_batch_key='" + ready['run_id'] +
+                        "' ORDER BY _etl_row_seq;")
+                    if rows.splitlines() != ['北區|1|1', '南區|2|2']:
+                        raise RuntimeError('P4 customer final value oracle failed')
                 fixture_process.stdin.write(json.dumps({
                     'command': 'done', 'task_id': ready['task_id']}) + '\n')
                 fixture_process.stdin.flush()
@@ -195,11 +219,23 @@ def run(manifest_path, fmt):
                         verified['task_id'] != ready['task_id'] or
                         verified['stage'] != 'INDEPENDENT_PASS' or
                         verified['rows'] != 2 or
-                        verified['publication_attempts'] != 0 or
-                        verified['final_receipts'] != 0):
+                        verified['publication_attempts'] != expected_ledger or
+                        verified['final_receipts'] != expected_ledger):
                     raise RuntimeError('P4 customer PostgreSQL receipt invalid')
+                if publish:
+                    roles.admin("DELETE FROM " + schema.CUSTOMER_TARGET +
+                                ".region_counts WHERE _etl_batch_key='" +
+                                ready['run_id'] + "'; COMMIT;", private_sql=True)
+                    roles.admin("DELETE FROM " + schema.RUNTIME +
+                                ".batch_ledger WHERE batch_key='" +
+                                ready['run_id'] + "'; COMMIT;", private_sql=True)
                 roles.admin('DROP TABLE ' + schema.STAGE + '.' + stage_name + ';',
                             private_sql=True)
+                if publish:
+                    roles.admin('UPDATE ' + schema.RUNTIME + '.write_guard '
+                                'SET generation=' + generation +
+                                " WHERE scope='etl_ai_p4_customer.region_counts'; COMMIT;",
+                                private_sql=True)
                 if (roles.admin("SELECT COUNT(*) FROM v_catalog.tables "
                      "WHERE table_schema='etl_ai_p4_stage';") != '0' or
                         stage_table._grant_rows(stage_name) or
@@ -209,13 +245,19 @@ def run(manifest_path, fmt):
                             schema.CUSTOMER_TARGET + '.region_counts',
                             schema.RUNTIME + '.fenced_runs'))):
                     raise RuntimeError('P4 customer physical cleanup failed')
+                if roles.admin('SELECT generation FROM ' + schema.RUNTIME +
+                               ".write_guard WHERE scope='etl_ai_p4_customer.region_counts';") != generation:
+                    raise RuntimeError('P4 customer guard cleanup failed')
                 schema.verify_grants(())
                 clean = True
-                return {'status': 'P4_CUSTOMER_STAGE_PASS', 'format': fmt,
+                return {'status': ('P4_CUSTOMER_FINAL_PASS' if publish else
+                                   'P4_CUSTOMER_STAGE_PASS'), 'format': fmt,
                         'run_id': ready['run_id'], 'task_id': ready['task_id'],
                         'grant': 'CONSUMED', 'staging_rows': 2,
-                        'verifier': 'INDEPENDENT_PASS', 'final_rows': 0,
-                        'ledger_rows': 0, 'publication_attempts': 0,
+                        'verifier': 'INDEPENDENT_PASS',
+                        'final_rows': expected_final,
+                        'ledger_rows': expected_ledger,
+                        'publication_attempts': expected_ledger,
                         'automatic_replay': False, 'cleanup': 'VERIFIED',
                         'minimum_available_gib': round(minimum / 1024**2, 2),
                         'source_backup_id': backup['id']}
@@ -261,9 +303,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--format', choices=('CSV', 'XLSX'), required=True)
+    parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.manifest, args.format), sort_keys=True))
+        print(json.dumps(run(args.manifest, args.format, publish=args.publish),
+                         sort_keys=True))
     except (RuntimeError, OSError, ValueError, KeyError,
             subprocess.SubprocessError) as error:
         print('P4 customer stage refused: ' + str(error).splitlines()[0][:180],

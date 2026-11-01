@@ -14,11 +14,15 @@ import p4_runtime_schema as runtime_schema
 import p4_runtime_secrets as runtime_secrets
 import p4_runtime_stage_table as runtime_stage
 import p4_runtime_staging as runtime_staging
+from p4_runtime_customer_profile import CUSTOMER, SYNTHETIC
 from p4_verifier_probe import IMAGE
 
 RUNTIME_FENCE_DIGEST = '992a2b12f8258b62722c786352ae2e73646cb68e071c5f9619295d033322046e'
 RUNTIME_ABSENT_DIGEST = '945560bcc31332e195947da4d7d79c2b965ed5c5ad1349d37f08ec106e082b4c'
 RUNTIME_FINAL_DIGEST = '9a20dfb3672e02c23b2cfe46d9b8452751f6128ed91b13d6716063aa41f0b0a2'
+CUSTOMER_FENCE_DIGEST = '5c74efa562b0f5243bed8868c9f02a22c3b95a01dcec999d690eb9de84358f62'
+CUSTOMER_ABSENT_DIGEST = '7fe44149314d9aa53114fa484054c7a3687a27db7f6eeab06c809822f194f0a1'
+CUSTOMER_FINAL_DIGEST = '6b3ec41d47606e3e40d4d338e4968a2fe3c237cede949c1e9bd739041916fd20'
 
 
 def _call(bridge, action, task_id, evidence=None):
@@ -55,9 +59,11 @@ def _scope(bridge, task_id):
                 'worker_id', 'request_id', 'intent_id', 'contract_digest',
                 'scope_key', 'final_evidence_digest', 'staging_schema'}
     if (set(scope) != required or scope['task_id'] != task_id
-            or scope['profile'] != 'P4_RUN_SYNTHETIC_V1'
+            or not isinstance(scope['profile'], str)
+            or scope['profile'] not in {SYNTHETIC, CUSTOMER}
             or not isinstance(scope['staging_schema'], str)
-            or scope['staging_schema'] not in p4_final_ledger.DESTINATIONS
+            or p4_final_ledger.destination_for(
+                scope['staging_schema'], scope['profile']) is None
             or any(not re.fullmatch(r'[0-9a-f]{64}', scope[key])
                    for key in ('contract_digest', 'scope_key'))
             or (scope['final_evidence_digest'] is not None
@@ -79,12 +85,15 @@ def observe_committed(bridge, task_id, network, verifier_password):
         raise RuntimeError('P4 task identity invalid')
     scope, stage = _scope(bridge, task_id)
     runtime = stage == 'etl_ai_p4_stage'
+    customer = scope['profile'] == CUSTOMER
     if runtime:
         _runtime_gate(network)
     name = p4_final_ledger.writer_container_name(task_id)
     _writer_absent(name)
-    source_name = 'P4RuntimeFinalVerifier.java' if runtime else 'P4FinalVerifier.java'
-    program_digest = RUNTIME_FINAL_DIGEST if runtime else p4_final_ledger.VERIFIER_DIGEST
+    source_name = ('P4CustomerFinalVerifier.java' if customer else
+                   'P4RuntimeFinalVerifier.java' if runtime else 'P4FinalVerifier.java')
+    program_digest = (CUSTOMER_FINAL_DIGEST if customer else
+                      RUNTIME_FINAL_DIGEST if runtime else p4_final_ledger.VERIFIER_DIGEST)
     source = p4_final_ledger._fixed_source(source_name, program_digest)
     password = runtime_secrets.read('verifier') if runtime else verifier_password()
     try:
@@ -94,7 +103,8 @@ def observe_committed(bridge, task_id, network, verifier_password):
     finally:
         password = b''
     _writer_absent(name)
-    if result != {'status': 'VERIFIED_COMMITTED', 'final_rows': 1,
+    if result != {'status': 'VERIFIED_COMMITTED',
+                  'final_rows': 2 if customer else 1,
                   'ledger_rows': 1, 'read_only': True}:
         raise RuntimeError('P4 final/ledger absent or inconsistent; retain UNKNOWN')
     evidence = {**scope,
@@ -129,12 +139,15 @@ def observe_absent(bridge, task_id, network, fence_password,
         raise RuntimeError('P4 task identity invalid')
     scope, stage = _scope(bridge, task_id)
     runtime = stage == 'etl_ai_p4_stage'
+    customer = scope['profile'] == CUSTOMER
     if runtime:
         _runtime_gate(network)
     name = p4_final_ledger.writer_container_name(task_id)
     _writer_absent(name)
-    fence_name = 'P4RuntimeRunFence.java' if runtime else 'P4RunFence.java'
-    fence_digest = RUNTIME_FENCE_DIGEST if runtime else p4_final_ledger.FENCE_DIGEST
+    fence_name = ('P4CustomerRunFence.java' if customer else
+                  'P4RuntimeRunFence.java' if runtime else 'P4RunFence.java')
+    fence_digest = (CUSTOMER_FENCE_DIGEST if customer else
+                    RUNTIME_FENCE_DIGEST if runtime else p4_final_ledger.FENCE_DIGEST)
     source = p4_final_ledger._fixed_source(fence_name, fence_digest)
     password = runtime_secrets.read('fencer') if runtime else fence_password()
     try:
@@ -148,8 +161,10 @@ def observe_absent(bridge, task_id, network, fence_password,
     if fenced not in ({'status': 'FENCE_COMMITTED'},
                       {'status': 'ALREADY_FENCED'}):
         raise RuntimeError('P4 external fence not committed; retain UNKNOWN')
-    absent_name = 'P4RuntimeAbsentVerifier.java' if runtime else 'P4AbsentVerifier.java'
-    absent_digest = RUNTIME_ABSENT_DIGEST if runtime else p4_final_ledger.ABSENT_DIGEST
+    absent_name = ('P4CustomerAbsentVerifier.java' if customer else
+                   'P4RuntimeAbsentVerifier.java' if runtime else 'P4AbsentVerifier.java')
+    absent_digest = (CUSTOMER_ABSENT_DIGEST if customer else
+                     RUNTIME_ABSENT_DIGEST if runtime else p4_final_ledger.ABSENT_DIGEST)
     source = p4_final_ledger._fixed_source(absent_name, absent_digest)
     password = runtime_secrets.read('verifier') if runtime else verifier_password()
     try:

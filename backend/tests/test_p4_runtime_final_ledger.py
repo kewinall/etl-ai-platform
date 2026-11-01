@@ -24,6 +24,49 @@ def runtime_bound():
     return scope, reservation
 
 
+def customer_bound():
+    scope, reservation = runtime_bound()
+    contract = reservation['contract']
+    contract.update(profile='P4_RUN_CUSTOMER_COUNT_V1',
+                    target_schema='etl_ai_p4_customer',
+                    target_table='region_counts', expected_rows=2)
+    reservation['contract_digest'] = hashlib.sha256(json.dumps(
+        contract, sort_keys=True, separators=(',', ':'),
+        ensure_ascii=False).encode()).hexdigest()
+    return scope, reservation
+
+
+def test_customer_final_uses_distinct_writer_verifier_and_two_row_oracle(monkeypatch):
+    scope, reservation = customer_bound()
+    calls = []
+    monkeypatch.setattr(runtime.stage_table, '_lab_gate', lambda: None)
+    monkeypatch.setattr(runtime.staging, '_network', lambda _name: None)
+    monkeypatch.setattr(runtime.schema, 'expected_stage_tables', lambda: {
+        scope['staging_table']})
+    monkeypatch.setattr(runtime.schema, 'verify_grants', lambda _tables: None)
+    monkeypatch.setattr(runtime.private, 'read', lambda _role: b'customer-private-role')
+
+    def java(_network, _name, source, _args, role, _password):
+        calls.append((source.name, role))
+        if role == 'runner':
+            return {'status': 'COMMIT_ACKNOWLEDGED'}
+        return {'status': 'VERIFIED_COMMITTED', 'final_rows': 2,
+                'ledger_rows': 1, 'read_only': True}
+
+    monkeypatch.setattr(runtime.final, '_java', java)
+    result = runtime.publish_once('etl-ai-p4-test', scope, reservation, lambda: None)
+    assert calls == [('P4CustomerFinalWriter.java', 'runner'),
+                     ('P4CustomerFinalVerifier.java', 'verifier')]
+    assert result['evidence']['final_rows'] == 2
+    assert result['evidence']['verifier_program_sha256'] == (
+        runtime.CUSTOMER_VERIFIER_DIGEST)
+    assert receipt.validate(result['evidence'], UUID(scope['task_id']),
+                            scope['epoch']) == result['evidence']
+    with pytest.raises(DomainError):
+        receipt.validate({**result['evidence'], 'final_rows': 1},
+                         UUID(scope['task_id']), scope['epoch'])
+
+
 def test_runtime_final_writer_uses_only_dedicated_roles(monkeypatch):
     scope, reservation = runtime_bound()
     with pytest.raises(RuntimeError, match='fixed scope'):

@@ -11,14 +11,17 @@ from app.contracts import DomainError, digest
 from app.db import connect
 from app.events import emit
 from app.identity import token_digest
-from app.p4_publication_contract import DESTINATIONS, _uuid
-from app.p4_staging_verification import IMAGE_SHA256, PROFILE
+from app.p4_publication_contract import _uuid, destination_for
+from app.p4_staging_verification import CUSTOMER_PROFILE, IMAGE_SHA256, PROFILE
 
 PROGRAM_SHA256 = '6a51f495dc314849b272feb9476d6c0334819cb4ea00c2a253d0c7c08f60b97b'
 RUNTIME_PROGRAM_SHA256 = '9a20dfb3672e02c23b2cfe46d9b8452751f6128ed91b13d6716063aa41f0b0a2'
+CUSTOMER_PROGRAM_SHA256 = '6b3ec41d47606e3e40d4d338e4968a2fe3c237cede949c1e9bd739041916fd20'
 VERIFIERS = {
-    'synthetic': ('etl_ai_p0_verifier', PROGRAM_SHA256),
-    'etl_ai_p4_synthetic': ('etl_ai_trial_verifier', RUNTIME_PROGRAM_SHA256),
+    (PROFILE, 'synthetic'): ('etl_ai_p0_verifier', PROGRAM_SHA256),
+    (PROFILE, 'etl_ai_p4_synthetic'): ('etl_ai_trial_verifier', RUNTIME_PROGRAM_SHA256),
+    (CUSTOMER_PROFILE, 'etl_ai_p4_customer'): (
+        'etl_ai_trial_verifier', CUSTOMER_PROGRAM_SHA256),
 }
 FIELDS = frozenset({
     'profile', 'project_id', 'run_id', 'task_id', 'epoch', 'intent_id',
@@ -37,25 +40,30 @@ def _reject(code, message):
 def validate(evidence, task_id, epoch):
     if not isinstance(evidence, dict) or set(evidence) != FIELDS:
         _reject('P4_FINAL_EVIDENCE_INVALID', 'final 核對證據格式不正確。')
-    if (evidence['profile'] != PROFILE
+    profile = evidence['profile']
+    if not isinstance(profile, str) or not isinstance(evidence['target_schema'], str):
+        _reject('P4_FINAL_EVIDENCE_INVALID', 'final 核對目的地不正確。')
+    target = (profile, evidence['target_schema'])
+    expected_rows = 2 if profile == CUSTOMER_PROFILE else 1
+    expected_table = 'region_counts' if profile == CUSTOMER_PROFILE else 'copied'
+    if (target not in VERIFIERS
             or not all(_uuid(evidence[key]) for key in
                        ('project_id', 'run_id', 'task_id', 'intent_id'))
             or evidence['task_id'] != str(task_id)
             or type(evidence['epoch']) is not int or evidence['epoch'] != epoch
             or not isinstance(evidence['target_schema'], str)
-            or evidence['target_schema'] not in VERIFIERS
-            or evidence['target_table'] != 'copied'
+            or evidence['target_table'] != expected_table
             or evidence['batch_key'] != evidence['run_id']
             or type(evidence['expected_rows']) is not int
-            or evidence['expected_rows'] != 1
+            or evidence['expected_rows'] != expected_rows
             or type(evidence['final_rows']) is not int
-            or evidence['final_rows'] != 1
+            or evidence['final_rows'] != expected_rows
             or type(evidence['ledger_rows']) is not int
             or evidence['ledger_rows'] != 1
             or evidence['verdict'] != 'PASS'
             or evidence['read_only'] is not True
             or (evidence['verifier_role'], evidence['verifier_program_sha256']) !=
-            VERIFIERS[evidence['target_schema']]
+            VERIFIERS[target]
             or evidence['verifier_image_sha256'] != IMAGE_SHA256
             or evidence['writer_ack'] not in {'COMMIT_ACKNOWLEDGED', 'UNKNOWN'}
             or evidence['external_result'] != 'UNKNOWN'
@@ -106,7 +114,9 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
                 or attempt['contract']['expected_rows'] != evidence['expected_rows']
                 or attempt['contract']['target_schema'] != evidence['target_schema']
                 or attempt['contract']['target_table'] != evidence['target_table']
-                or DESTINATIONS.get(attempt['contract'].get('staging_schema')) !=
+                or attempt['contract']['profile'] != evidence['profile']
+                or destination_for(attempt['contract'].get('staging_schema'),
+                                   evidence['profile']) !=
                 (evidence['target_schema'], evidence['target_table'])):
             _reject('P4_FINAL_SCOPE_CHANGED', 'final 核對與一次性發布範圍不一致。')
         if conn.execute('''SELECT 1 FROM execution_final_verifications
@@ -121,7 +131,7 @@ def record(task_id: UUID, worker_id: UUID, epoch: int, lease_token: str,
                  verdict,evidence,evidence_digest)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PASS',%s,%s)''',
                 (attempt['intent_id'], task['project_id'], task['run_id'], task_id,
-                 epoch, worker_id, attempt['contract_digest'], PROFILE,
+                 epoch, worker_id, attempt['contract_digest'], evidence['profile'],
                  IMAGE_SHA256, evidence['verifier_program_sha256'], evidence['final_rows'],
                  evidence['ledger_rows'], evidence['writer_ack'],
                  Jsonb(evidence), fingerprint))

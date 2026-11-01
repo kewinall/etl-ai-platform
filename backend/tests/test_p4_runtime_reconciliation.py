@@ -24,6 +24,7 @@ def scope():
 
 def setup_host(monkeypatch, value, verdict):
     roles, programs, observations = [], [], []
+    customer = value['profile'] == 'P4_RUN_CUSTOMER_COUNT_V1'
     monkeypatch.setattr(host, '_runtime_gate', lambda _network: None)
     monkeypatch.setattr(host, '_writer_absent', lambda _name: None)
     monkeypatch.setattr(host.runtime_secrets, 'read', lambda role: (
@@ -48,13 +49,17 @@ def setup_host(monkeypatch, value, verdict):
     def java(_network, _name, source, _args, role, password):
         assert password == b'synthetic-dedicated-role'
         programs.append((source.name, role))
-        if source.name == 'P4RuntimeRunFence.java':
+        if source.name == ('P4CustomerRunFence.java' if customer else
+                           'P4RuntimeRunFence.java'):
             return {'status': 'FENCE_COMMITTED'}
-        if source.name == 'P4RuntimeAbsentVerifier.java':
+        if source.name == ('P4CustomerAbsentVerifier.java' if customer else
+                           'P4RuntimeAbsentVerifier.java'):
             return {'status': 'VERIFIED_ABSENT', 'final_rows': 0,
                     'ledger_rows': 0, 'fenced': True, 'read_only': True}
-        assert source.name == 'P4RuntimeFinalVerifier.java'
-        return {'status': 'VERIFIED_COMMITTED', 'final_rows': 1,
+        assert source.name == ('P4CustomerFinalVerifier.java' if customer else
+                               'P4RuntimeFinalVerifier.java')
+        return {'status': 'VERIFIED_COMMITTED',
+                'final_rows': 2 if customer else 1,
                 'ledger_rows': 1, 'read_only': True}
 
     monkeypatch.setattr(host, '_call', bridge)
@@ -94,6 +99,36 @@ def test_runtime_absent_observer_fences_with_separate_role(monkeypatch):
     assert observations[0]['fenced'] is True
 
 
+def test_customer_committed_observer_uses_two_row_verifier(monkeypatch):
+    value = {**scope(), 'profile': 'P4_RUN_CUSTOMER_COUNT_V1'}
+    roles, programs, observations = setup_host(
+        monkeypatch, value, 'VERIFIED_COMMITTED')
+    result = host.observe_committed(
+        object(), value['task_id'], 'etl-ai-p4-test',
+        lambda: pytest.fail('P0 verifier secret read'))
+    assert result['status'] == 'VERIFIED_COMMITTED'
+    assert roles == ['verifier']
+    assert programs == [('P4CustomerFinalVerifier.java', 'verifier')]
+    assert observations[0]['final_rows'] == 2
+    assert observations[0]['verifier_program_sha256'] == host.CUSTOMER_FINAL_DIGEST
+
+
+def test_customer_absence_requires_customer_fence_and_verifier(monkeypatch):
+    value = {**scope(), 'profile': 'P4_RUN_CUSTOMER_COUNT_V1'}
+    roles, programs, observations = setup_host(
+        monkeypatch, value, 'VERIFIED_ABSENT')
+    result = host.observe_absent(
+        object(), value['task_id'], 'etl-ai-p4-test',
+        lambda: pytest.fail('P0 runner secret read'),
+        lambda: pytest.fail('P0 verifier secret read'))
+    assert result['status'] == 'VERIFIED_ABSENT'
+    assert roles == ['fencer', 'verifier']
+    assert programs == [('P4CustomerRunFence.java', 'fencer'),
+                        ('P4CustomerAbsentVerifier.java', 'verifier')]
+    assert observations[0]['fence_program_sha256'] == host.CUSTOMER_FENCE_DIGEST
+    assert observations[0]['verifier_program_sha256'] == host.CUSTOMER_ABSENT_DIGEST
+
+
 def test_runtime_expected_receipt_is_pinned_to_contract():
     task_id, run_id, worker_id, project_id = (uuid4() for _ in range(4))
     request_id, intent_id = uuid4(), uuid4()
@@ -102,7 +137,8 @@ def test_runtime_expected_receipt_is_pinned_to_contract():
     request = {'id': request_id}
     attempt = {'intent_id': intent_id, 'contract_digest': 'a' * 64,
                'scope_digest': 'b' * 64,
-               'contract': {'staging_schema': 'etl_ai_p4_stage',
+               'contract': {'profile': 'P4_RUN_SYNTHETIC_V1',
+                            'staging_schema': 'etl_ai_p4_stage',
                             'target_schema': 'etl_ai_p4_synthetic',
                             'target_table': 'copied'}}
     committed = p4_reconciliation._expected(
@@ -116,3 +152,27 @@ def test_runtime_expected_receipt_is_pinned_to_contract():
     assert absent['fence_program_sha256'] == (
         p4_reconciliation.RUNTIME_FENCE_PROGRAM_SHA256)
     assert absent['writer_process_state'] == 'ABSENT'
+
+
+def test_customer_expected_receipt_pins_two_rows_and_distinct_programs():
+    task = {'id': uuid4(), 'run_id': uuid4(), 'worker_id': uuid4(),
+            'project_id': uuid4(), 'epoch': 1}
+    request = {'id': uuid4()}
+    attempt = {'intent_id': uuid4(), 'contract_digest': 'a' * 64,
+               'scope_digest': 'b' * 64,
+               'contract': {'profile': 'P4_RUN_CUSTOMER_COUNT_V1',
+                            'staging_schema': 'etl_ai_p4_stage',
+                            'target_schema': 'etl_ai_p4_customer',
+                            'target_table': 'region_counts'}}
+    committed = p4_reconciliation._expected(
+        task, request, attempt, None, 'VERIFIED_COMMITTED')
+    absent = p4_reconciliation._expected(
+        task, request, attempt, None, 'VERIFIED_ABSENT')
+    assert committed['profile'] == 'P4_RUN_CUSTOMER_COUNT_V1'
+    assert committed['final_rows'] == 2 and committed['ledger_rows'] == 1
+    assert committed['verifier_program_sha256'] == (
+        p4_final_verification.CUSTOMER_PROGRAM_SHA256)
+    assert absent['fence_program_sha256'] == (
+        p4_reconciliation.CUSTOMER_FENCE_PROGRAM_SHA256)
+    assert absent['verifier_program_sha256'] == (
+        p4_reconciliation.CUSTOMER_ABSENT_PROGRAM_SHA256)

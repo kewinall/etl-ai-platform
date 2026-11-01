@@ -19,6 +19,9 @@ from test_reviews import SPEC
 fmt = sys.argv[1]
 if fmt not in {'CSV', 'XLSX'}:
     raise SystemExit('fixed P0 source format required')
+mode = sys.argv[2] if len(sys.argv) > 2 else 'stage'
+if mode not in {'stage', 'publish'}:
+    raise SystemExit('fixed P4 customer mode required')
 original = os.environ['ETL_AI_DATABASE_URL']
 with psycopg.connect(original) as conn:
     conn.execute('CREATE SCHEMA p4_customer_stage')
@@ -80,12 +83,24 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
             WHERE run_id=%s''', (run['id'],)).fetchone()['n']
         final = conn.execute('''SELECT count(*) n FROM execution_final_verifications
             WHERE run_id=%s''', (run['id'],)).fetchone()['n']
+        final_row = conn.execute('''SELECT verifier_profile,final_rows,ledger_rows,
+            verdict,evidence FROM execution_final_verifications WHERE run_id=%s''',
+            (run['id'],)).fetchone()
     assert grant['state'] == 'CONSUMED'
     assert queued['status'] == 'RUNNING'
     assert stage['verifier_profile'] == 'P4_RUN_CUSTOMER_COUNT_V1'
     assert stage['hop_output_rows'] == stage['verifier_rows'] == 2
     assert stage['evidence']['value_oracle'] == 'PASS'
-    assert publication == final == 0
+    expected = 1 if mode == 'publish' else 0
+    assert publication == final == expected
+    if mode == 'publish':
+        assert final_row['verifier_profile'] == 'P4_RUN_CUSTOMER_COUNT_V1'
+        assert final_row['final_rows'] == 2 and final_row['ledger_rows'] == 1
+        assert final_row['verdict'] == 'PASS'
+        assert final_row['evidence']['read_only'] is True
+        assert final_row['evidence']['external_result'] == 'UNKNOWN'
+    else:
+        assert final_row is None
     print(json.dumps({'verified': {'format': fmt, 'run_id': run['id'],
         'task_id': task['id'], 'grant': grant['state'],
         'stage': 'INDEPENDENT_PASS', 'rows': 2,

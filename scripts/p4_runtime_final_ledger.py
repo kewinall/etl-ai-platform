@@ -4,10 +4,13 @@ import p4_runtime_schema as schema
 import p4_runtime_secrets as private
 import p4_runtime_stage_table as stage_table
 import p4_runtime_staging as staging
+from p4_runtime_customer_profile import CUSTOMER
 from p4_verifier_probe import IMAGE
 
 WRITER_DIGEST = 'b55e0302133b94e1804b95ffe9889cd641937c4b64071a87199f2747d46f0c94'
 VERIFIER_DIGEST = '9a20dfb3672e02c23b2cfe46d9b8452751f6128ed91b13d6716063aa41f0b0a2'
+CUSTOMER_WRITER_DIGEST = 'd6424939c5d39154438439f1bf8d1387fa6ebdc58734351db22ef398f467a3c0'
+CUSTOMER_VERIFIER_DIGEST = '6b3ec41d47606e3e40d4d338e4968a2fe3c237cede949c1e9bd739041916fd20'
 
 
 def publish_once(network, scope, reservation, pulse):
@@ -26,8 +29,15 @@ def publish_once(network, scope, reservation, pulse):
     if contract['staging_table'] not in allowed_stage:
         raise RuntimeError('P4 runtime staging attempt not in immutable catalog')
     schema.verify_grants(allowed_stage)
-    writer = final._fixed_source('P4RuntimeFinalWriter.java', WRITER_DIGEST)
-    verifier = final._fixed_source('P4RuntimeFinalVerifier.java', VERIFIER_DIGEST)
+    customer = contract['profile'] == CUSTOMER
+    writer_digest = CUSTOMER_WRITER_DIGEST if customer else WRITER_DIGEST
+    verifier_digest = CUSTOMER_VERIFIER_DIGEST if customer else VERIFIER_DIGEST
+    writer = final._fixed_source(
+        'P4CustomerFinalWriter.java' if customer else 'P4RuntimeFinalWriter.java',
+        writer_digest)
+    verifier = final._fixed_source(
+        'P4CustomerFinalVerifier.java' if customer else 'P4RuntimeFinalVerifier.java',
+        verifier_digest)
     pulse()
     password = private.read('runner')
     try:
@@ -49,7 +59,8 @@ def publish_once(network, scope, reservation, pulse):
     finally:
         password = b''
     pulse()
-    if observed != {'status': 'VERIFIED_COMMITTED', 'final_rows': 1,
+    if observed != {'status': 'VERIFIED_COMMITTED',
+                    'final_rows': contract['expected_rows'],
                     'ledger_rows': 1, 'read_only': True}:
         raise RuntimeError('P4 runtime final observation requires reconciliation')
     if written != {'status': 'COMMIT_ACKNOWLEDGED'} and not (
@@ -72,7 +83,7 @@ def publish_once(network, scope, reservation, pulse):
         'read_only': observed['read_only'],
         'verifier_role': private.ROLES['verifier'],
         'verifier_image_sha256': IMAGE.removeprefix('sha256:'),
-        'verifier_program_sha256': VERIFIER_DIGEST,
+        'verifier_program_sha256': verifier_digest,
         'writer_ack': writer_ack, 'external_result': 'UNKNOWN',
         'automatic_replay': False,
     }

@@ -13,8 +13,8 @@ from app.access import authorize_data, authorize_environment
 from app.contracts import DomainError, digest
 from app.db import connect
 from app.events import emit
-from app.p4_publication_contract import DESTINATIONS
-from app.p4_staging_verification import IMAGE_SHA256, PROFILE
+from app.p4_publication_contract import destination_for
+from app.p4_staging_verification import CUSTOMER_PROFILE, IMAGE_SHA256
 
 OBSERVATION_FIELDS = frozenset({
     'profile', 'project_id', 'run_id', 'task_id', 'epoch', 'worker_id',
@@ -28,6 +28,8 @@ FENCE_PROGRAM_SHA256 = '7f6c38f9e7fbab54cd9013c0597bc9c503bb79f88257f045ea26e1bc
 ABSENT_PROGRAM_SHA256 = 'b3c9cf3473dad1f74f25fe0dd00a0f55751e420b21a501f46050de951b4f2285'
 RUNTIME_FENCE_PROGRAM_SHA256 = '992a2b12f8258b62722c786352ae2e73646cb68e071c5f9619295d033322046e'
 RUNTIME_ABSENT_PROGRAM_SHA256 = '945560bcc31332e195947da4d7d79c2b965ed5c5ad1349d37f08ec106e082b4c'
+CUSTOMER_FENCE_PROGRAM_SHA256 = '5c74efa562b0f5243bed8868c9f02a22c3b95a01dcec999d690eb9de84358f62'
+CUSTOMER_ABSENT_PROGRAM_SHA256 = '7fe44149314d9aa53114fa484054c7a3687a27db7f6eeab06c809822f194f0a1'
 ABSENT_FIELDS = OBSERVATION_FIELDS | {'fence_program_sha256', 'fenced'}
 
 
@@ -64,7 +66,8 @@ def _basis(conn, task_id):
             or attempt['epoch'] != task['epoch']
             or attempt['contract_digest'] != digest(attempt['contract'])
             or attempt['contract']['scope_key'] != attempt['scope_digest']
-            or DESTINATIONS.get(attempt['contract'].get('staging_schema')) != (
+            or destination_for(attempt['contract'].get('staging_schema'),
+                               attempt['contract'].get('profile')) != (
                 attempt['contract'].get('target_schema'),
                 attempt['contract'].get('target_table'))
             or (final is not None and (
@@ -85,7 +88,8 @@ def observation_scope(task_id: UUID):
     with connect() as conn:
         task, request, attempt, final = _basis(conn, task_id)
         return {
-            'profile': PROFILE, 'project_id': str(task['project_id']),
+            'profile': attempt['contract']['profile'],
+            'project_id': str(task['project_id']),
             'run_id': str(task['run_id']), 'task_id': str(task_id),
             'epoch': task['epoch'], 'worker_id': str(task['worker_id']),
             'request_id': str(request['id']), 'intent_id': str(attempt['intent_id']),
@@ -100,8 +104,10 @@ def _expected(task, request, attempt, final, verdict):
     if verdict not in {'VERIFIED_COMMITTED', 'VERIFIED_ABSENT'}:
         raise DomainError(409, 'P4_OBSERVATION_INVALID', '核對結果不正確。')
     runtime = attempt['contract']['staging_schema'] == 'etl_ai_p4_stage'
+    customer = attempt['contract']['profile'] == CUSTOMER_PROFILE
     expected = {
-            'profile': PROFILE, 'project_id': str(task['project_id']),
+            'profile': attempt['contract']['profile'],
+            'project_id': str(task['project_id']),
             'run_id': str(task['run_id']), 'task_id': str(task['id']),
             'epoch': task['epoch'], 'worker_id': str(task['worker_id']),
             'request_id': str(request['id']), 'intent_id': str(attempt['intent_id']),
@@ -110,18 +116,21 @@ def _expected(task, request, attempt, final, verdict):
             'final_evidence_digest': final['evidence_digest'] if final else None,
             'verifier_image_sha256': IMAGE_SHA256,
             'verifier_program_sha256': (
-                (p4_final_verification.RUNTIME_PROGRAM_SHA256 if runtime else
+                (p4_final_verification.CUSTOMER_PROGRAM_SHA256 if customer else
+                 p4_final_verification.RUNTIME_PROGRAM_SHA256 if runtime else
                  p4_final_verification.PROGRAM_SHA256) if verdict ==
-                'VERIFIED_COMMITTED' else (RUNTIME_ABSENT_PROGRAM_SHA256 if
+                'VERIFIED_COMMITTED' else (CUSTOMER_ABSENT_PROGRAM_SHA256 if
+                                            customer else RUNTIME_ABSENT_PROGRAM_SHA256 if
                                             runtime else ABSENT_PROGRAM_SHA256)),
-            'final_rows': 1 if verdict == 'VERIFIED_COMMITTED' else 0,
+            'final_rows': (2 if customer else 1) if verdict == 'VERIFIED_COMMITTED' else 0,
             'ledger_rows': 1 if verdict == 'VERIFIED_COMMITTED' else 0,
             'read_only': True, 'verdict': verdict,
             'writer_container_name': 'etl-ai-p4-final-' + task['id'].hex,
             'writer_process_state': 'ABSENT', 'automatic_replay': False,
         }
     if verdict == 'VERIFIED_ABSENT':
-        expected.update(fence_program_sha256=(RUNTIME_FENCE_PROGRAM_SHA256 if runtime
+        expected.update(fence_program_sha256=(CUSTOMER_FENCE_PROGRAM_SHA256 if customer
+                                               else RUNTIME_FENCE_PROGRAM_SHA256 if runtime
                                                else FENCE_PROGRAM_SHA256),
                         fenced=True)
     return expected

@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from uuid import UUID
 
+from p4_runtime_customer_profile import CUSTOMER, SYNTHETIC
 from p4_verifier_probe import IMAGE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,13 @@ DESTINATIONS = {
     'etl_ai_p4_trial': ('synthetic', 'copied'),
     'etl_ai_p4_stage': ('etl_ai_p4_synthetic', 'copied'),
 }
+CUSTOMER_DESTINATION = ('etl_ai_p4_customer', 'region_counts')
+
+
+def destination_for(stage, profile):
+    if stage == 'etl_ai_p4_stage' and profile == CUSTOMER:
+        return CUSTOMER_DESTINATION
+    return DESTINATIONS.get(stage) if profile == SYNTHETIC else None
 
 
 def _uuid(value):
@@ -27,7 +35,7 @@ def _uuid(value):
 
 
 def validate(scope, reservation, *, expected_stage='etl_ai_p4_trial'):
-    """Accept only the immutable synthetic contract and bound host identities."""
+    """Accept only fixed synthetic or customer contract and host identities."""
     if not isinstance(scope, dict) or not isinstance(reservation, dict):
         raise TypeError('P4 publication reservation malformed')
     if expected_stage not in DESTINATIONS:
@@ -47,7 +55,7 @@ def validate(scope, reservation, *, expected_stage='etl_ai_p4_trial'):
                 'staging_schema', 'staging_table', 'target_schema', 'target_table',
                 'batch_key', 'scope_key', 'expected_rows',
                 'staging_evidence_digest', 'publication_plan_digest'}
-            or contract['profile'] != 'P4_RUN_SYNTHETIC_V1'
+            or destination_for(expected_stage, contract['profile']) is None
             or not all(_uuid(contract[key]) for key in
                        ('project_id', 'run_id', 'intent_id', 'task_id'))
             or contract['run_id'] != scope.get('run_id')
@@ -61,7 +69,8 @@ def validate(scope, reservation, *, expected_stage='etl_ai_p4_trial'):
             or contract['scope_key'] != reservation.get('scope_digest')
             or contract['batch_key'] != contract['run_id']
             or type(contract['expected_rows']) is not int
-            or contract['expected_rows'] != 1
+            or contract['expected_rows'] != (
+                2 if contract['profile'] == CUSTOMER else 1)
             or contract['staging_schema'] != expected_stage
             or contract['staging_schema'] != scope.get('staging_schema', expected_stage)
             or contract['staging_table'] != 'stg_' + UUID(contract['run_id']).hex
@@ -69,7 +78,7 @@ def validate(scope, reservation, *, expected_stage='etl_ai_p4_trial'):
             or contract['staging_evidence_digest'] !=
             scope.get('staging_evidence_digest')
             or (contract['target_schema'], contract['target_table']) !=
-            DESTINATIONS[expected_stage]
+            destination_for(expected_stage, contract['profile'])
             or not re.fullmatch(r'[0-9a-f]{64}', contract['scope_key'])
             or not re.fullmatch(r'[0-9a-f]{64}',
                                 contract['staging_evidence_digest'])
