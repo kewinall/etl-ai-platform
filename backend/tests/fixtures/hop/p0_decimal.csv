@@ -1,0 +1,6 @@
+﻿row_id,group_id,amount,quantity
+A1,G1,10.25,2
+A2,G1,,1
+A3,G2,0.00,0
+A4,G2,-3.50,3
+A5,,100.00,1
