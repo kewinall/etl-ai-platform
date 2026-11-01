@@ -12,7 +12,7 @@ from app.parse_worker import run_once
 from test_auth import admin, auth_env
 from test_design_reviews import confirm_intent as original_confirm_intent
 from test_execution_runs import setup_run
-from test_p4_p0_decimal_bind import SOURCE_SHA, decimal_spec
+from test_p4_p0_decimal_bind import SOURCE_SHA, ZERO_SOURCE_SHA, decimal_spec
 from test_reviews import review_project
 from test_uploads import put, start
 
@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(not os.environ.get('ETL_AI_DATABASE_URL'),
                                 reason='PostgreSQL required')
 
 
-def decimal_plan(source_id):
+def decimal_plan(source_id, variant='five'):
     rows = [
         {'row_id': 'A1', 'group_id': 'G1', 'amount': '10.25', 'quantity': '2'},
         {'row_id': 'A2', 'group_id': 'G1', 'amount': None, 'quantity': '1'},
@@ -29,20 +29,25 @@ def decimal_plan(source_id):
         {'row_id': 'A4', 'group_id': 'G2', 'amount': '-3.50', 'quantity': '3'},
         {'row_id': 'A5', 'group_id': None, 'amount': '100.00', 'quantity': '1'},
     ]
+    if variant == 'zero':
+        rows = []
     return {'cases': [
-        {'id': 'positive', 'purpose': 'P0 五筆原列小數與 NULL 精確保留',
+        {'id': 'positive', 'purpose': ('P0 零列來源不產生輸出' if variant == 'zero'
+                                     else 'P0 五筆原列小數與 NULL 精確保留'),
          'requirement_ids': ['R1'], 'samples': {source_id: rows},
          'expected': {'kind': 'ROWS', 'rows': rows}},
         {'id': 'negative', 'purpose': '來源列代號超長必須拒絕',
          'requirement_ids': ['R1'],
-         'samples': {source_id: [{**rows[0], 'row_id': 'A123'}]},
+         'samples': {source_id: [{
+             'row_id': 'A123', 'group_id': 'G1', 'amount': '10.25',
+             'quantity': '2'}]},
          'expected': {'kind': 'ERROR', 'code': 'STRING_LENGTH_EXCEEDED'}},
     ]}
 
 
 def prepare_decimal_run(review_project, tmp_path, admin, monkeypatch, fmt,
-                        *, stage_prepare=True):
-    design, contract, raw = decimal_spec(fmt)
+                        *, stage_prepare=True, variant='five'):
+    design, contract, raw = decimal_spec(fmt, variant)
     contract['fields'][0]['length'] = 2
     source_row = {}
 
@@ -54,7 +59,8 @@ def prepare_decimal_run(review_project, tmp_path, admin, monkeypatch, fmt,
 
     def upload_source(client, base, source, scratch):
         upload = start(client, base, source, raw,
-                       filename=f'p0_decimal.{fmt.lower()}')
+                       filename=('p0_decimal_empty.csv' if variant == 'zero'
+                                 else f'p0_decimal.{fmt.lower()}'))
         route = base + '/uploads/' + upload['id']
         assert put(client, route + '/chunks/0', content=raw).status_code == 200
         assert client.post(route + '/finalize', json={}).status_code == 200
@@ -82,7 +88,8 @@ def prepare_decimal_run(review_project, tmp_path, admin, monkeypatch, fmt,
     monkeypatch.setattr(test_p3_candidates, 'ready_upload', upload_source)
     monkeypatch.setattr(test_p3_candidates, 'payload', design_payload)
     monkeypatch.setattr(test_p3_candidates, 'confirm_intent', confirm)
-    monkeypatch.setattr(test_execution_reviews, 'plan', decimal_plan)
+    monkeypatch.setattr(test_execution_reviews, 'plan',
+                        lambda source_id: decimal_plan(source_id, variant))
     for flag in ('ETL_AI_P4_RUN_ISSUANCE', 'ETL_AI_P4_QUEUE_BINDING',
                  'ETL_AI_P4_RUNTIME_STAGE', 'ETL_AI_P4_WRITE_INTENT',
                  'ETL_AI_P4_STAGING_PREPARE'):
@@ -111,8 +118,9 @@ def prepare_decimal_run(review_project, tmp_path, admin, monkeypatch, fmt,
         claimed['lease_token'])
     manifest = bundle['manifest']
     assert manifest['run_id'] == run['id']
-    assert manifest['source_bindings'][0]['source_sha256'] == SOURCE_SHA[fmt]
-    assert manifest['source_bindings'][0]['source_row_count'] == 5
+    assert manifest['source_bindings'][0]['source_sha256'] == (
+        ZERO_SOURCE_SHA if variant == 'zero' else SOURCE_SHA[fmt])
+    assert manifest['source_bindings'][0]['source_row_count'] == (0 if variant == 'zero' else 5)
     assert manifest['staging_schema'] == 'etl_ai_p4_stage'
     assert manifest['staging_only'] is True
     assert manifest['final_write_authorized'] is False
