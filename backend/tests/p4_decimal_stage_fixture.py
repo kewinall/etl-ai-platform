@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from app import p4_final_verification, queue
+from app import p4_final_verification, p4_publication_attempt, queue
 from app.contracts import DomainError
 from app.db import connect
 from app.identity import bootstrap_token
@@ -23,8 +23,10 @@ fmt = sys.argv[1]
 if fmt not in {'CSV', 'XLSX'}:
     raise SystemExit('fixed P0 source format required')
 mode = sys.argv[2] if len(sys.argv) > 2 else 'stage'
-if mode not in {'stage', 'publish'}:
+if mode not in {'stage', 'publish', 'zero'}:
     raise SystemExit('fixed P4 decimal mode required')
+if mode == 'zero' and fmt != 'CSV':
+    raise SystemExit('P0 zero source is CSV only')
 original = os.environ['ETL_AI_DATABASE_URL']
 with psycopg.connect(original) as conn:
     conn.execute('CREATE SCHEMA p4_decimal_stage')
@@ -65,7 +67,8 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
     review_project = (platform, owner, owner_id, base, job, s2)
     prepared = prepare_decimal_run(review_project, root,
                                     (platform, None, None), patch, fmt,
-                                    stage_prepare=False)
+                                    stage_prepare=False,
+                                    variant='zero' if mode == 'zero' else 'five')
     run = prepared['run']
     task = prepared['queued']
     print(json.dumps({'ready': {
@@ -76,7 +79,7 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
     assert completion.get('command') == 'done' and completion.get('task_id') == task['id']
     if mode == 'stage':
         assert completion == {'command': 'done', 'task_id': task['id']}
-    else:
+    elif mode == 'publish':
         assert set(completion) == {'command', 'task_id', 'worker_id', 'epoch',
                                    'lease_token'}
         pending = prepared['operator'].post(base + '/queue', json={
@@ -147,6 +150,18 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
             assert error.code == 'WORKER_FENCED'
         else:
             raise RuntimeError('P4 decimal stale worker revived')
+    else:
+        assert set(completion) == {'command', 'task_id', 'worker_id', 'epoch',
+                                   'lease_token'}
+    if mode == 'zero':
+        try:
+            p4_publication_attempt.reserve_once(
+                UUID(task['id']), UUID(completion['worker_id']),
+                completion['epoch'], completion['lease_token'])
+        except DomainError as error:
+            assert error.code == 'P4_PUBLICATION_CONTRACT_INVALID'
+        else:
+            raise RuntimeError('zero-source publication was accepted')
     with connect() as conn:
         grant = conn.execute('SELECT state FROM execution_grants WHERE run_id=%s',
                              (run['id'],)).fetchone()
@@ -164,8 +179,9 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
             (run['id'],)).fetchone()
     assert grant['state'] == 'CONSUMED'
     assert queued['status'] == ('SUCCEEDED' if mode == 'publish' else 'RUNNING')
-    assert stage['verifier_profile'] == 'P4_RUN_P0_DECIMAL_V1'
-    assert stage['hop_output_rows'] == stage['verifier_rows'] == 5
+    assert stage['verifier_profile'] == ('P4_RUN_P0_DECIMAL_ZERO_V1'
+                                         if mode == 'zero' else 'P4_RUN_P0_DECIMAL_V1')
+    assert stage['hop_output_rows'] == stage['verifier_rows'] == (0 if mode == 'zero' else 5)
     assert stage['evidence']['value_oracle'] == 'PASS'
     expected = 1 if mode == 'publish' else 0
     assert publication == final == expected
@@ -179,7 +195,7 @@ with tempfile.TemporaryDirectory() as directory, pytest.MonkeyPatch.context() as
         assert final_row is None
     print(json.dumps({'verified': {'format': fmt, 'run_id': run['id'],
         'task_id': task['id'], 'grant': grant['state'],
-        'stage': 'INDEPENDENT_PASS', 'rows': 5,
+        'stage': 'INDEPENDENT_PASS', 'rows': 0 if mode == 'zero' else 5,
         'publication_attempts': publication, 'final_receipts': final,
         'external_result': 'UNKNOWN',
         'reconciliation': 'HUMAN_CONFIRMED' if mode == 'publish' else None}}),

@@ -122,6 +122,9 @@ test-p4-customer-false-oracle-vertica:
 test-p4-decimal-stage-vertica:
 	python3 scripts/test_p4_customer_stage_vertica.py --format "$(FORMAT)" --profile decimal --manifest "$(MANIFEST)"
 
+test-p4-decimal-zero-vertica:
+	python3 scripts/test_p4_customer_stage_vertica.py --format CSV --profile decimal --zero --manifest "$(MANIFEST)"
+
 test-p4-decimal-final-vertica:
 	python3 scripts/test_p4_customer_stage_vertica.py --format "$(FORMAT)" --profile decimal --publish --manifest "$(MANIFEST)"
 

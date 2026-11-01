@@ -41,13 +41,15 @@ START_RESERVE_KIB = 6 * 1024 * 1024
 
 
 def run(manifest_path, fmt, *, publish=False, decimal=False,
-        false_oracle=False):
+        false_oracle=False, zero=False):
     if fmt not in {'CSV', 'XLSX'}:
         raise RuntimeError('P0 customer source format invalid')
     if false_oracle and (decimal or publish):
         raise RuntimeError('P4 false oracle requires customer staging only')
+    if zero and (not decimal or publish or false_oracle or fmt != 'CSV'):
+        raise RuntimeError('P4 zero source requires decimal CSV staging only')
     source_kind = 'decimal' if decimal else 'customer'
-    expected_stage_rows = 5 if decimal else 2
+    expected_stage_rows = 0 if zero else 5 if decimal else 2
     final_table = (schema.DECIMAL_TARGET + '.raw_rows' if decimal else
                    schema.CUSTOMER_TARGET + '.region_counts')
     guard_scope = final_table
@@ -133,9 +135,11 @@ def run(manifest_path, fmt, *, publish=False, decimal=False,
                 '-e', 'ETL_AI_P4_STAGE_RECEIPT=enabled',
                 *(['-e', 'ETL_AI_P4_PUBLICATION_ATTEMPT=enabled',
                    '-e', 'ETL_AI_P4_FINAL_RECEIPT=enabled',
-                   '-e', 'ETL_AI_P4_RECONCILE_OBSERVER=enabled'] if publish else []),
+                   '-e', 'ETL_AI_P4_RECONCILE_OBSERVER=enabled'] if publish else
+                  ['-e', 'ETL_AI_P4_PUBLICATION_ATTEMPT=enabled'] if zero else []),
                 test_image, 'python', 'tests/p4_' + source_kind + '_stage_fixture.py',
-                fmt, 'publish' if publish else 'negative' if false_oracle else 'stage'],
+                fmt, 'publish' if publish else 'negative' if false_oracle else
+                'zero' if zero else 'stage'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, bufsize=1)
             ready = line(fixture_process, 180)['ready']
@@ -307,7 +311,7 @@ def run(manifest_path, fmt, *, publish=False, decimal=False,
                             _count(schema.RUNTIME + '.batch_ledger') != 1):
                         raise RuntimeError('P4 customer duplicate write was not blocked')
                 completion = {'command': 'done', 'task_id': ready['task_id']}
-                if publish:
+                if publish or zero:
                     completion.update(worker_id=bridge.claimed['worker_id'],
                                       epoch=bridge.claimed['epoch'],
                                       lease_token=bridge.claimed['lease_token'])
@@ -370,7 +374,8 @@ def run(manifest_path, fmt, *, publish=False, decimal=False,
                     raise RuntimeError('P4 customer guard cleanup failed')
                 schema.verify_grants(())
                 clean = True
-                return {'status': ('P4_DECIMAL_FINAL_PASS' if decimal and publish else
+                return {'status': ('P4_DECIMAL_ZERO_STAGE_PASS' if zero else
+                                   'P4_DECIMAL_FINAL_PASS' if decimal and publish else
                                    'P4_CUSTOMER_FINAL_PASS' if publish else
                                    'P4_DECIMAL_STAGE_PASS' if decimal else
                                    'P4_CUSTOMER_STAGE_PASS'), 'format': fmt,
@@ -429,13 +434,14 @@ if __name__ == '__main__':
     parser.add_argument('--format', choices=('CSV', 'XLSX'), required=True)
     parser.add_argument('--publish', action='store_true')
     parser.add_argument('--false-oracle', action='store_true')
+    parser.add_argument('--zero', action='store_true')
     parser.add_argument('--profile', choices=('customer', 'decimal'),
                         default='customer')
     args = parser.parse_args()
     try:
         print(json.dumps(run(args.manifest, args.format, publish=args.publish,
                              decimal=args.profile == 'decimal',
-                             false_oracle=args.false_oracle),
+                             false_oracle=args.false_oracle, zero=args.zero),
                          sort_keys=True))
     except (RuntimeError, OSError, ValueError, KeyError,
             subprocess.SubprocessError) as error:

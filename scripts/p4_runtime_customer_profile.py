@@ -5,6 +5,8 @@ import json
 SYNTHETIC = 'P4_RUN_SYNTHETIC_V1'
 CUSTOMER = 'P4_RUN_CUSTOMER_COUNT_V1'
 DECIMAL = 'P4_RUN_P0_DECIMAL_V1'
+DECIMAL_ZERO = 'P4_RUN_P0_DECIMAL_ZERO_V1'
+ZERO_SOURCE_SHA = '97258ae4b9351525ae63f10a0482c4991fea0d4fa8b95e1d137b4fae65076dc8'
 SOURCE_SHA = frozenset({
     '47e92cd7ef5f51774e1eb11006e654dcf98505495495334c8b1f59252d6659af',
     '15ea35286f4664063b6fb0df655c7b96578285e9d9b03e3cd074f93ff48b1641',
@@ -29,6 +31,7 @@ COLUMNS = {
         {'position': 4, 'stream_name': 'quantity', 'staging_column': 'c0004'},
     ],
 }
+COLUMNS[DECIMAL_ZERO] = COLUMNS[DECIMAL]
 
 
 def profile(manifest):
@@ -79,8 +82,11 @@ def profile(manifest):
                 or fields[2].get('scale') != 2
                 or not isinstance(bindings, list) or len(bindings) != 1
                 or not isinstance(bindings[0], dict)
-                or bindings[0].get('source_row_count') != 5
-                or bindings[0].get('source_sha256') not in DECIMAL_SOURCE_SHA):
+                or (bindings[0].get('source_row_count'),
+                    bindings[0].get('source_sha256')) not in
+                {(5, sha) for sha in DECIMAL_SOURCE_SHA} |
+                {(0, ZERO_SOURCE_SHA)}):
             raise ValueError('P4 decimal profile scope mismatch')
-        return DECIMAL
+        return (DECIMAL_ZERO if bindings[0]['source_row_count'] == 0 else
+                DECIMAL)
     raise ValueError('P4 runtime target not allowlisted')

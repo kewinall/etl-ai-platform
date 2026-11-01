@@ -13,7 +13,13 @@ from uuid import UUID
 import p4_runtime_roles as roles
 import p4_runtime_schema as schema
 import p4_runtime_secrets as private
-from p4_runtime_customer_profile import COLUMNS, DECIMAL, SYNTHETIC, profile
+from p4_runtime_customer_profile import (
+    COLUMNS,
+    DECIMAL,
+    DECIMAL_ZERO,
+    SYNTHETIC,
+    profile,
+)
 from p4_verifier_probe import FLOOR_KIB, inspect, memory_kib
 
 EXPECTED_COLUMNS = COLUMNS[SYNTHETIC]
@@ -116,7 +122,7 @@ def provision(scope, envelope, members, pulse):
         raise RuntimeError('P4 stage schema owner mismatch')
     pulse()
     roles.admin('CREATE TABLE ' + name + (
-        DECIMAL_STAGE_DDL if profile_name == DECIMAL else STAGE_DDL),
+        DECIMAL_STAGE_DDL if profile_name in {DECIMAL, DECIMAL_ZERO} else STAGE_DDL),
         private_sql=True)
     pulse()
     roles.admin('GRANT SELECT,INSERT ON TABLE ' + name + ' TO ' +
@@ -131,14 +137,14 @@ def provision(scope, envelope, members, pulse):
     columns = roles.admin("SELECT column_name||'|'||LOWER(data_type)||'|'||is_nullable "
                           "FROM v_catalog.columns WHERE table_schema='" + schema.STAGE +
                           "' AND table_name='" + table + "' ORDER BY ordinal_position;")
-    expected_columns = (DECIMAL_COLUMNS if profile_name == DECIMAL else
+    expected_columns = (DECIMAL_COLUMNS if profile_name in {DECIMAL, DECIMAL_ZERO} else
                         schema.STAGE_COLUMNS)
     if tuple(tuple(line.split('|')) for line in columns.splitlines()) != expected_columns:
         raise RuntimeError('P4 stage physical column mismatch; reconcile before retry')
     if roles.admin("SELECT owner_name FROM v_catalog.tables WHERE table_schema='" +
                    schema.STAGE + "' AND table_name='" + table + "';") != 'dbadmin':
         raise RuntimeError('P4 stage owner mismatch; reconcile before retry')
-    probe_values = ("'probe','group',10.25,2" if profile_name == DECIMAL else
+    probe_values = ("'probe','group',10.25,2" if profile_name in {DECIMAL, DECIMAL_ZERO} else
                     "'probe',10.25")
     checks = [
         ('runner', 'SELECT COUNT(*) FROM ' + name + ';', True),

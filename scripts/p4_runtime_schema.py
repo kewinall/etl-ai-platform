@@ -15,7 +15,7 @@ from pathlib import Path
 
 import p4_runtime_roles as roles
 import p4_runtime_secrets as private
-from p4_runtime_customer_profile import COLUMNS, DECIMAL, profile
+from p4_runtime_customer_profile import COLUMNS, DECIMAL, DECIMAL_ZERO, profile
 from p4_verifier_probe import FLOOR_KIB, LAB, inspect, memory_kib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -257,7 +257,7 @@ def ensure_tables(allowed_stage=()):
                             "FROM v_catalog.columns WHERE table_schema='" + STAGE +
                             "' AND table_name='" + table + "' ORDER BY ordinal_position;")
         expected_columns = (DECIMAL_STAGE_COLUMNS if
-                            allowed_profiles[table] == DECIMAL else STAGE_COLUMNS)
+                            allowed_profiles[table] in {DECIMAL, DECIMAL_ZERO} else STAGE_COLUMNS)
         if tuple(tuple(line.split('|')) for line in value.splitlines()) != expected_columns:
             raise RuntimeError('P4 stage column contract mismatch')
         if count("SELECT COUNT(*) FROM v_catalog.tables WHERE table_schema='" + STAGE +

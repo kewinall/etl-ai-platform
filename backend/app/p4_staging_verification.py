@@ -15,11 +15,14 @@ from app.identity import token_digest
 PROFILE = 'P4_RUN_SYNTHETIC_V1'
 CUSTOMER_PROFILE = 'P4_RUN_CUSTOMER_COUNT_V1'
 DECIMAL_PROFILE = 'P4_RUN_P0_DECIMAL_V1'
+ZERO_PROFILE = 'P4_RUN_P0_DECIMAL_ZERO_V1'
+ZERO_SOURCE_SHA = '97258ae4b9351525ae63f10a0482c4991fea0d4fa8b95e1d137b4fae65076dc8'
 IMAGE_SHA256 = '4c61983c5ff19d52615c2c41b6d28454777687ff2d527a2d12b2ed0125e677c4'
 PROGRAM_SHA256 = '69830e5a05a44ca8e9946d6ff7fa138d1103c684d6ab0b94aecbc124e86312ca'
 RUNTIME_PROGRAM_SHA256 = 'fa87c736b3a61594c7c0df2ee7f8cc9709c3fefb7722303def97e9c205b2ae5a'
 CUSTOMER_PROGRAM_SHA256 = '98c1ace6c2db46bfbf74cc4b13373626249cfe6e0fd97c2bf31025f0f22ce3b7'
 DECIMAL_PROGRAM_SHA256 = 'ae4ac3032b160d5117881c0f16045a96bb100d86dc21530fb364c59bc9a871bb'
+ZERO_PROGRAM_SHA256 = '73fbb590ad04468b76b93f0458d75b01b103b4c8a2d7f75aab4a89f4e7b9b6e8'
 CUSTOMER_SOURCE_SHA = frozenset({
     '47e92cd7ef5f51774e1eb11006e654dcf98505495495334c8b1f59252d6659af',
     '15ea35286f4664063b6fb0df655c7b96578285e9d9b03e3cd074f93ff48b1641',
@@ -34,6 +37,7 @@ VERIFIERS = {
         PROFILE: ('etl_ai_trial_verifier', RUNTIME_PROGRAM_SHA256),
         CUSTOMER_PROFILE: ('etl_ai_trial_verifier', CUSTOMER_PROGRAM_SHA256),
         DECIMAL_PROFILE: ('etl_ai_trial_verifier', DECIMAL_PROGRAM_SHA256),
+        ZERO_PROFILE: ('etl_ai_trial_verifier', ZERO_PROGRAM_SHA256),
     },
 }
 FIELDS = frozenset({
@@ -73,7 +77,9 @@ def validate(evidence, task_id, epoch, staging_schema=None):
             (evidence['profile'] == CUSTOMER_PROFILE and
              evidence['verifier_rows'] != 2) or
             (evidence['profile'] == DECIMAL_PROFILE and
-             evidence['verifier_rows'] != 5)):
+             evidence['verifier_rows'] != 5) or
+            (evidence['profile'] == ZERO_PROFILE and
+             evidence['verifier_rows'] != 0)):
         _reject('P4_VERIFIER_EVIDENCE_INVALID', '獨立核對證據與工作不一致。')
     for key in ('run_id', 'intent_id'):
         try:
@@ -103,7 +109,7 @@ def _profile_matches_manifest(evidence, manifest, stage_schema=None):
         'etl_ai_p4_customer', 'region_counts')
     if manifest.get('target_digest') != digest(target):
         return False
-    if evidence['profile'] == DECIMAL_PROFILE:
+    if evidence['profile'] in {DECIMAL_PROFILE, ZERO_PROFILE}:
         fields = target.get('fields')
         bindings = manifest.get('source_bindings')
         return (stage_schema == 'etl_ai_p4_stage'
@@ -124,8 +130,11 @@ def _profile_matches_manifest(evidence, manifest, stage_schema=None):
                 and fields[2].get('scale') == 2
                 and isinstance(bindings, list) and len(bindings) == 1
                 and isinstance(bindings[0], dict)
-                and bindings[0].get('source_row_count') == 5
-                and bindings[0].get('source_sha256') in DECIMAL_SOURCE_SHA)
+                and (bindings[0].get('source_row_count'),
+                     bindings[0].get('source_sha256')) in (
+                     {(5, sha) for sha in DECIMAL_SOURCE_SHA}
+                     if evidence['profile'] == DECIMAL_PROFILE else
+                     {(0, ZERO_SOURCE_SHA)}))
     if evidence['profile'] != CUSTOMER_PROFILE:
         return (not customer and (stage_schema != 'etl_ai_p4_stage' or
                 (target.get('schema_name'), target.get('table_name')) ==
