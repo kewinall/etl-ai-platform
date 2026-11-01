@@ -36,10 +36,12 @@ ROOT = Path(__file__).resolve().parents[1]
 START_RESERVE_KIB = 13 * 1024 * 1024 // 2
 
 
-def fixture_stage_tables(db):
+def fixture_stage_tables(db, schema_name='p4_run_recovery'):
     """Use the production row validator against the isolated PG fixture."""
+    if schema_name not in {'p4_run_recovery', 'p4_customer_stage'}:
+        raise ValueError('isolated P4 stage schema invalid')
     result = subprocess.run(
-        ['docker', 'exec', '-e', 'PGOPTIONS=-csearch_path=p4_run_recovery',
+        ['docker', 'exec', '-e', 'PGOPTIONS=-csearch_path=' + schema_name,
          db, 'psql', '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
          '-U', 'postgres', '-d', 'etl_ai_test', '-c', schema.STAGE_CATALOG_QUERY],
         capture_output=True, text=True, timeout=30, check=False)

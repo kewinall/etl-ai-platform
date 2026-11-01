@@ -41,9 +41,9 @@ def customer_plan(source_id):
     ]}
 
 
-@pytest.mark.parametrize('fmt', ['CSV', 'XLSX'])
-def test_approved_customer_run_seals_five_row_source(
-        review_project, tmp_path, admin, monkeypatch, fmt):
+def prepare_customer_run(review_project, tmp_path, admin, monkeypatch, fmt,
+                         *, stage_prepare=True):
+    """Create one approved API Run with the fixed P0 source and sealed stage."""
     design, contract, raw = customer_spec(fmt)
     contract['fields'][0]['length'] = 3
     source_row = {}
@@ -102,6 +102,9 @@ def test_approved_customer_run_seals_five_row_source(
         'environment_id': run['environment_id'], 'kind': 'HOP',
         'purpose': 'EXECUTE', 'run_id': run['id']})
     assert queued.status_code == 201, queued.text
+    if not stage_prepare:
+        return {'owner': owner, 'operator': operator, 'base': base,
+                'run': run, 'queued': queued.json(), 'connection': connection}
     claimed = queue.claim('HOP', uuid4(), 'P4_EXECUTION')
     assert claimed and str(claimed['id']) == queued.json()['id']
     intent = p4_write_intent.begin_write(claimed['id'], claimed['worker_id'],
@@ -125,5 +128,32 @@ def test_approved_customer_run_seals_five_row_source(
         assert scope['target_spec']['connection_ref'] == 'aiserver_trial'
         assert str(db.execute('''SELECT connection_id FROM queue_tasks
             WHERE id=%s''', (claimed['id'],)).fetchone()['connection_id']) == connection['id']
-    owner.close()
-    operator.close()
+    return {'owner': owner, 'operator': operator, 'base': base,
+            'run': run, 'task': claimed, 'intent': intent,
+            'bundle': bundle, 'connection': connection}
+
+
+@pytest.mark.parametrize('fmt', ['CSV', 'XLSX'])
+def test_approved_customer_run_seals_five_row_source(
+        review_project, tmp_path, admin, monkeypatch, fmt):
+    prepared = prepare_customer_run(review_project, tmp_path, admin,
+                                    monkeypatch, fmt)
+    prepared['owner'].close()
+    prepared['operator'].close()
+
+
+@pytest.mark.parametrize('fmt', ['CSV', 'XLSX'])
+def test_customer_run_can_wait_for_physical_worker_without_consuming_grant(
+        review_project, tmp_path, admin, monkeypatch, fmt):
+    prepared = prepare_customer_run(review_project, tmp_path, admin,
+                                    monkeypatch, fmt, stage_prepare=False)
+    assert prepared['queued']['status'] == 'QUEUED'
+    with connect() as db:
+        grant = db.execute('SELECT state FROM execution_grants WHERE run_id=%s',
+                           (prepared['run']['id'],)).fetchone()
+        stage = db.execute('''SELECT count(*) n FROM execution_staging_attempts
+            WHERE run_id=%s''', (prepared['run']['id'],)).fetchone()['n']
+    assert grant['state'] == 'ISSUED'
+    assert stage == 0
+    prepared['owner'].close()
+    prepared['operator'].close()

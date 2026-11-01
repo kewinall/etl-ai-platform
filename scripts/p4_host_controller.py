@@ -168,7 +168,7 @@ def _scope(claim):
 
 
 def run_one(bridge, gate, provision, stage, environment=nullcontext, *,
-            interval=10, publish=None):
+            interval=10, publish=None, stage_only=False):
     """Execute at most one claimed staging attempt with no automatic retry.
 
     ``environment`` starts the fixed trial destination and supplies cleanup.
@@ -180,7 +180,11 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *,
     A verified stage reserves one immutable publication attempt, but this
     controller only issues the external final/ledger write when an explicit
     trusted publisher is supplied. It never marks the Run committed.
+    ``stage_only`` is the isolated physical staging gate; it records a receipt
+    without reserving publication and leaves the consumed Run UNKNOWN.
     """
+    if stage_only and publish is not None:
+        raise ValueError('stage-only gate cannot publish')
     claimed = bridge.claim()
     if claimed == {'claimed': False}:
         return {'claimed': False}
@@ -252,6 +256,15 @@ def run_one(bridge, gate, provision, stage, environment=nullcontext, *,
                 receipt.get('final_write') is not False):
             raise RuntimeError('P4 verification receipt mismatch')
         scope['staging_evidence_digest'] = receipt['evidence_digest']
+        if stage_only:
+            pulse.check()
+            return {'claimed': True, 'run_id': scope['run_id'],
+                    'staging_attempt': 'COMPLETED',
+                    'publication_attempt': 'NOT_RESERVED',
+                    'external_result': 'UNKNOWN',
+                    'independent_verification': 'PASS',
+                    'evidence_digest': receipt['evidence_digest'],
+                    'automatic_replay': False, 'heartbeat_count': pulse.count}
         pulse.check()
         if gate.check_started_task(scope['task_id'], claimed['worker_id'],
                                    scope['epoch'], claimed['lease_token']) != after:

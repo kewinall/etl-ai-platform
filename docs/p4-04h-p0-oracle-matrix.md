@@ -45,3 +45,24 @@ Use the same fresh manifest for
 On success, repeat offline backup and isolated restore verification. Inspect
 the live queue, lab limit and final/ledger test cleanup. A failure retains the
 physical scene for manual reconciliation and must not trigger automatic replay.
+
+## P4-04i3b physical customer staging gate
+
+The `test-p4-customer-stage-vertica` entry runs one approved API Run in a
+new isolated PostgreSQL database. It requires a fresh independently verified
+Vertica backup, a stopped original 8/16 GiB lab, at least 3 GiB live host
+reserve and at least 20 GiB free disk. It temporarily caps the lab at 6 GiB.
+The controller consumes one grant, writes the P0 CSV or XLSX through fixed
+Hop into a Run-specific staging table, and obtains a separate read-only
+two-row verifier receipt. It deliberately does not reserve publication or
+write final/ledger. On success it drops only that test staging table and
+restores the stopped 8/16 GiB lab configuration. A failure leaves the
+physical table for manual reconciliation; it never replays automatically.
+
+After same-commit CI and fixed-image deployment, run `make backup-p4-vertica`
+and `make restore-check-p4-vertica MANIFEST=/absolute/path/manifest.json`.
+Then run `make test-p4-customer-stage-vertica FORMAT=CSV MANIFEST=/absolute/path/manifest.json`.
+Repeat with a fresh backup and
+`FORMAT=XLSX`. Verify live dispatch is still paused, the trial connection
+remains ACTIVE and the lab is stopped at 8/16 GiB. A passing stage gate is
+not a T02 final/ledger pass.

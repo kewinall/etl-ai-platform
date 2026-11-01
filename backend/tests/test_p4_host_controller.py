@@ -159,6 +159,32 @@ def test_host_orders_claim_gates_grant_bundle_and_stage(monkeypatch):
     assert called[1][1]['intent_id'] == bridge.intent_id
 
 
+def test_stage_only_records_independent_receipt_without_publication(monkeypatch):
+    task = claim()
+    bridge, gate = Bridge(task), Gate(task)
+    archive(monkeypatch, bridge)
+
+    def stage(_scope, _envelope, _members, pulse):
+        pulse()
+        return {'run_id': task['run_id'], 'task_id': task['id'],
+                'epoch': task['epoch'], 'final_write': False,
+                'independent_verification': 'PASS',
+                'evidence': {'profile': 'bounded-customer'}}
+
+    with pytest.raises(ValueError):
+        host.run_one(bridge, gate, lambda *_: None, stage,
+                     stage_only=True, publish=lambda *_: None)
+    assert bridge.calls == []
+    result = host.run_one(bridge, gate, lambda *_: None, stage,
+                          stage_only=True)
+    assert result['staging_attempt'] == 'COMPLETED'
+    assert result['publication_attempt'] == 'NOT_RESERVED'
+    assert result['external_result'] == 'UNKNOWN'
+    assert result['independent_verification'] == 'PASS'
+    assert result['automatic_replay'] is False
+    assert 'reserve' not in bridge.calls and 'finalize' not in bridge.calls
+
+
 def test_host_does_not_consume_grant_after_revocation(monkeypatch):
     task = claim()
     bridge, gate = Bridge(task), Gate(task)

@@ -144,13 +144,16 @@ class FixtureBridge(host_controller.DockerBridge):
 class FixtureGate:
     """Apply the same lease/approval SQL to the isolated PostgreSQL schema."""
 
-    def __init__(self, db):
+    def __init__(self, db, schema_name='p4_run_recovery'):
         self.db = db
+        if schema_name not in {'p4_run_recovery', 'p4_customer_stage'}:
+            raise ValueError('isolated P4 fixture schema invalid')
+        self.schema_name = schema_name
 
     def _binding(self, task_id, worker_id, epoch, lease, phase):
         query = gate_sql.task_binding_sql(task_id, worker_id, epoch, lease, phase)
         result = command(['docker', 'exec',
-                          '-e', 'PGOPTIONS=-csearch_path=p4_run_recovery',
+                          '-e', 'PGOPTIONS=-csearch_path=' + self.schema_name,
                           self.db, 'psql', '-X', '-q', '-A', '-t', '-v',
                           'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'etl_ai_test',
                           '-c', query], timeout=20)
