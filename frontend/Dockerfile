@@ -6,7 +6,7 @@ COPY index.html tsconfig.json vite.config.ts ./
 COPY src ./src
 RUN npm run check
 
-FROM nginx:stable-alpine@sha256:47928bf67eb62a1863cb08d9ecb52d3e704304ba614eaee17884204677702951
+FROM nginx:1.30.9-alpine3.24@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 RUN apk upgrade --no-cache
 RUN apk add --no-cache curl=8.23.0-r0 libcurl=8.23.0-r0 brotli-libs=1.2.1-r0
 COPY nginx.conf /etc/nginx/conf.d/default.conf
