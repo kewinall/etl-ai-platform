@@ -1,6 +1,6 @@
 # GitHub CI for the public trial
 
-Use a pull request targeting main. Pushes to main and ci/** also run the checks. Standard GitHub-hosted ubuntu-24.04 only. No self-hosted runner, repository secrets, image publication, deployment or live data. Hosted jobs use read-only repository access. A pull request tests its merge SHA. Record the PR head separately and verify main again after merge.
+Use a pull request targeting main. Pushes to main also run the checks. Standard GitHub-hosted ubuntu-24.04 only. No self-hosted runner, repository secrets, image publication, deployment or live data. Hosted jobs use read-only repository access. A pull request tests its merge SHA. Record the PR head separately and verify main again after merge.
 
 Require etl-ci-required on main after the first successful run. The gate needs all five jobs, including the PostgreSQL integration and recovery drill, the five local image builds, isolation tests and HIGH/CRITICAL Trivy scan. The four pre-existing offline P4 regression scripts are synthetic. No P4 implementation is resumed.
 
