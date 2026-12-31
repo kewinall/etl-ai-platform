@@ -1,4 +1,5 @@
 """Single-use trusted CSV/XLSX parser; no database or model credentials."""
+import codecs
 import json
 import os
 import sys
@@ -23,6 +24,9 @@ def main():
         output.write_text(json.dumps({'valid':False,'code':'PARSER_CONTEXT_INVALID'}))
         return
     try:
+        # ZIP and XML codecs cannot be imported after filesystem access is restricted.
+        for encoding in ('cp437','utf-16-le','utf-16-be'):
+            codecs.lookup(encoding)
         isolation=restrict(config['original'],config_path.parent)
     except (RuntimeError,OSError):
         output.write_text(json.dumps({'valid':False,'code':'PARSER_ISOLATION_UNAVAILABLE'}))

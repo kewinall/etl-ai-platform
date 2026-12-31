@@ -1,0 +1,126 @@
+name: ETL CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: etl-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  CI_COMMIT_SHA: ${{ github.sha }}
+  CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify source and tracked files
+        run: |
+          python3 scripts/verify_ci_commit.py
+          python3 scripts/check_secrets.py
+          echo "Checked $GITHUB_SHA (PR head ${PR_HEAD:-n/a})" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+
+  frontend:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci && npm run check
+        working-directory: frontend
+
+  backend:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r backend/requirements-dev.lock
+      - name: Lint and contracts
+        run: |
+          ruff check backend scripts
+          python scripts/export_openapi.py --check
+          python scripts/export_design_schema.py --check
+          python scripts/export_ai_schema.py --check
+      - run: PYTHONPATH=backend pytest -q backend/tests
+      - name: Offline regression checks only
+        run: |
+          python scripts/test_p4_runtime_secrets.py
+          python scripts/test_p4_runtime_schema.py
+          python scripts/test_p4_vertica_backup.py
+          python scripts/test_p4_vertica_restore_check.py
+
+  postgres:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: sh scripts/test_integration.sh
+
+  images:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build five images locally
+        run: |
+          docker build --pull=false -t "etl-ai-db:$CI_COMMIT_SHA" database
+          docker build --pull=false -t "etl-ai-api:$CI_COMMIT_SHA" backend
+          docker build --pull=false -t "etl-ai-web:$CI_COMMIT_SHA" frontend
+          docker build --pull=false -f backend/Dockerfile.model -t "etl-ai-model:$CI_COMMIT_SHA" backend
+          docker build --pull=false -t "etl-ai-proxy:$CI_COMMIT_SHA" proxy
+      - name: Model, proxy and parser isolation
+        run: |
+          python3 scripts/check_model_isolation.py
+          python3 scripts/test_model_socket_mount.py "etl-ai-model:$CI_COMMIT_SHA" "etl-ai-api:$CI_COMMIT_SHA"
+          python3 scripts/test_proxy_policy.py "etl-ai-proxy:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "etl-ai-model:$CI_COMMIT_SHA" sh -c 'codex --version && python -c "import app.ai_model_service; import app.ai_gateway"'
+          sh scripts/test_parser_runtime.sh "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA"
+          docker image inspect "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA" "etl-ai-proxy:$CI_COMMIT_SHA" --format '{{index .RepoTags 0}} {{.Id}}'
+      - name: Scan images
+        run: |
+          sh scripts/check_images.sh "etl-ai-api:$CI_COMMIT_SHA" "etl-ai-web:$CI_COMMIT_SHA" "etl-ai-db:$CI_COMMIT_SHA" "etl-ai-model:$CI_COMMIT_SHA" "etl-ai-proxy:$CI_COMMIT_SHA"
+
+  required:
+    name: etl-ci-required
+    needs: [verify, frontend, backend, postgres, images]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require every hosted check
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo 'Hosted CI only. P4 physical execution, fixed Hop lab and deployment are excluded.' >> "$GITHUB_STEP_SUMMARY"
+          jq -e 'length == 5 and all(.[]; .result == "success")' <<< "$RESULTS"
