@@ -9,6 +9,8 @@ class Preview(list):
         self.full=False
 
     def append(self,row):
+        if any(isinstance(value, str) and '\x00' in value for value in row.values()):
+            raise ValueError('row contains a NUL character')
         size=2+sum(16+6*len(key.encode())+(6*len(value.encode()) if isinstance(value,str) else 8)
                    for key,value in row.items())
         if self.full or self.bytes+size>MAX_PREVIEW_BYTES:
