@@ -5,6 +5,22 @@ bad1,bad2=b"secret",bytearray(b"secret")
 def test_a():
     with pytest.raises(DomainError) as e:canonical([{"x":bad1}])
     assert (e.value.status,e.value.code)==(422,"JSON_BINARY_INVALID") and "secret" not in e.value.message
+    import signal
+    def exceeded(*args):raise AssertionError("cycle timeout")
+    a=[];a.append(a)
+    d={};d["s"]=d
+    l=[];t=(l,);l.append(t)
+    old=signal.signal(signal.SIGALRM,exceeded)
+    try:
+        for x in [a,d,t]:
+            signal.alarm(1)
+            with pytest.raises((ValueError,DomainError,RecursionError)):canonical(x)
+            signal.alarm(0)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM,old)
+    child={"x":1}
+    assert canonical([child,child])==b'[{"x":1},{"x":1}]'
     import sys
     for value in (b"secret",bytearray(b"secret")):
         for _ in range(sys.getrecursionlimit()//3+40):value={"x":[(value,)]}
@@ -20,6 +36,22 @@ def test_a():
 def test_b():
     with pytest.raises(DomainError) as e:canonical([{"x":bad2}])
     assert (e.value.status,e.value.code)==(422,"JSON_BINARY_INVALID") and "secret" not in e.value.message
+    import signal
+    def exceeded(*args):raise AssertionError("cycle timeout")
+    a=[];a.append(a)
+    d={};d["s"]=d
+    l=[];t=(l,);l.append(t)
+    old=signal.signal(signal.SIGALRM,exceeded)
+    try:
+        for x in [a,d,t]:
+            signal.alarm(1)
+            with pytest.raises((ValueError,DomainError,RecursionError)):canonical(x)
+            signal.alarm(0)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM,old)
+    child={"x":1}
+    assert canonical([child,child])==b'[{"x":1},{"x":1}]'
     import sys
     for value in (b"secret",bytearray(b"secret")):
         for _ in range(sys.getrecursionlimit()//3+40):value={"x":[(value,)]}
