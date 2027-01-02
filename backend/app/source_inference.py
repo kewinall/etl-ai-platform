@@ -16,6 +16,8 @@ TIMESTAMP = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?
 
 
 def possible(value):
+    if not isinstance(value, str):
+        raise ValueError("Expected a string")
     if len(value)>128:
         return set(),0,0
     if value in {'true','false'}:
