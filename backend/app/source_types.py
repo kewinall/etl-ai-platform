@@ -30,6 +30,11 @@ class SourceField:
     format: str | None = None
 
     def __post_init__(self):
+        if isinstance(self.name, str) and '\x00' not in self.name:
+            if len(self.name) > 200:
+                reject('FIELD_NAME_INVALID', '欄位名稱不得超過 200 字元。', 'name')
+            if self.name and not self.name.strip():
+                reject('FIELD_NAME_INVALID', '欄位名稱不可為純空白。', 'name')
         if not isinstance(self.name,str) or not self.name or '\x00' in self.name:
             reject('FIELD_NAME_INVALID','欄位名稱不可空白或包含 NUL。','name')
         if self.type not in {'STRING','INT64','DECIMAL','BOOLEAN','DATE','DATETIME'}:
