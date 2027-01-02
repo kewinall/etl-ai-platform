@@ -232,6 +232,8 @@ def inspect_xlsx(stream,fields,*,sheet_name=None,header_row=1,last_row=None,prev
         reject('SOURCE_CONTRACT_INVALID','來源欄位缺失、重複或超過 Excel 範圍。',None)
     if type(header_row) is not int or not 1<=header_row<=MAX_ROWS or not 0<=preview_limit<=100:
         reject('XLSX_RANGE_INVALID','標題列或預覽範圍無效。',None)
+    if sheet_name is not None and (not isinstance(sheet_name, str) or not sheet_name.strip() or len(sheet_name) > 31):
+        reject('XLSX_RANGE_INVALID','工作表名稱必須為非空且非純空白的字串，且不得超過 31 個字元。',None)
     if last_row is not None and (type(last_row) is not int or not header_row<=last_row<=MAX_ROWS):
         reject('XLSX_RANGE_INVALID','明確資料終列無效。',None)
     stream.seek(0)
