@@ -53,6 +53,8 @@ def possible(value):
 
 class Inference:
     def __init__(self,names):
+        if any(isinstance(name, str) and ('\u200b' in name or '\u2060' in name) for name in names):
+            raise ValueError('invalid')
         self.total_fields=len(names)
         self.names=names[:MAX_FIELDS]
         self.rows=0
