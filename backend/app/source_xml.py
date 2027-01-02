@@ -49,6 +49,7 @@ class Fragments(ContentHandler):
         if tag in self.forbidden:
             invalid('XLSX_UNSAFE_CONTENT','Excel 不允許公式、合併儲存格或外部內容。')
         attributes={qname(k):v for k,v in attrs.items()}
+        if len(attributes) > 128 or sum(len(k) + len(v) for k, v in attributes.items()) > MAX_TEXT: invalid('XLSX_XML_LIMIT','Excel XML 屬性超過限制。')
         if any(len(k)+len(v)>MAX_TEXT for k,v in attributes.items()):
             invalid('XLSX_XML_LIMIT','Excel XML 屬性超過限制。')
         if self.capture_depth is None and tag in self.selected:
