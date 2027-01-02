@@ -53,6 +53,8 @@ def possible(value):
 
 class Inference:
     def __init__(self,names):
+        if len(set(names)) != len(names):
+            raise ValueError("Duplicate field names")
         self.total_fields=len(names)
         self.names=names[:MAX_FIELDS]
         self.rows=0
