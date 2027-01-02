@@ -118,7 +118,7 @@ def parse_cell(raw, field: SourceField, row=None):
             reject('DATE_INVALID','日期必須為有效 YYYY-MM-DD 文字，不能使用 Excel serial。',field.name,row)
     if field.type=='DATETIME':
         try:
-            if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?',value):
+            if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?', value):
                 raise ValueError()
             parsed=datetime.fromisoformat(value)
             zone=ZoneInfo(field.timezone)
@@ -132,6 +132,6 @@ def parse_cell(raw, field: SourceField, row=None):
             elif parsed.utcoffset()!=parsed.astimezone(zone).utcoffset():
                 raise ValueError()
             return parsed.isoformat()
-        except ValueError:
+        except (ValueError, OverflowError):
             reject('DATETIME_INVALID','日期時間無效、與來源時區不符或存在夏令時間歧義。',field.name,row)
     raise AssertionError('validated field type required')
