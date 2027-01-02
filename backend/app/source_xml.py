@@ -38,6 +38,8 @@ class Fragments(ContentHandler):
         self.text_size=0
 
     def startElementNS(self,name,q,attrs):
+        if len(name[1]) > 255:
+            invalid("XLSX_XML_LIMIT", "XML element local name exceeds 255 characters")
         tag=qname(name)
         self.depth+=1
         if self.depth>MAX_DEPTH:
