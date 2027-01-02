@@ -40,6 +40,11 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        for case in self.cases:
+            for rows in case.samples.values():
+                for row in rows:
+                    if len(row) > 128:
+                        raise ValueError('sample row exceeds 128 columns')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
