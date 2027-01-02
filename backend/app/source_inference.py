@@ -53,6 +53,9 @@ def possible(value):
 
 class Inference:
     def __init__(self,names):
+        for name in names:
+            if isinstance(name, str) and name != name.strip():
+                raise ValueError('Field names must not start or end with whitespace.')
         self.total_fields=len(names)
         self.names=names[:MAX_FIELDS]
         self.rows=0
