@@ -62,6 +62,8 @@ class Inference:
     def observe(self,row):
         if self.rows>=MAX_ROWS:
             return
+        if len(row) != self.total_fields:
+            raise ValueError("Row width does not match the schema")
         self.rows+=1
         for name,raw,state in zip(self.names,row,self.columns,strict=False):
             value=decode_marker(raw,name,self.rows)
