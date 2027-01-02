@@ -9,6 +9,8 @@ class Preview(list):
         self.full=False
 
     def append(self,row):
+        if any(len(key) > 100 for key in row):
+            raise ValueError('row key exceeds 100 characters')
         size=2+sum(16+6*len(key.encode())+(6*len(value.encode()) if isinstance(value,str) else 8)
                    for key,value in row.items())
         if self.full or self.bytes+size>MAX_PREVIEW_BYTES:
