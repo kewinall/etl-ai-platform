@@ -74,7 +74,7 @@ def records(chunks):
 
 def inspect_csv(stream, fields, preview_limit=20):
     names=[field.name for field in fields]
-    if not names or len(names)>MAX_COLUMNS or len(set(names))!=len(names):
+    if not names or len(names)>MAX_COLUMNS or len(set(names))!=len(names) or any(not name.strip() for name in names):
         reject('SOURCE_CONTRACT_INVALID','欄位需為 1–1024 個且名稱不可重複。',None)
     if not 0<=preview_limit<=100:
         raise ValueError('preview_limit must be 0..100')
