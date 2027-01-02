@@ -228,8 +228,13 @@ def column_index(reference,row):
 
 def inspect_xlsx(stream,fields,*,sheet_name=None,header_row=1,last_row=None,preview_limit=20):
     names=[f.name for f in fields]
-    if not names or len(names)>MAX_COLS or len(set(names))!=len(names):
-        reject('SOURCE_CONTRACT_INVALID','來源欄位缺失、重複或超過 Excel 範圍。',None)
+    if not names or len(names) > MAX_COLS:
+        reject('SOURCE_CONTRACT_INVALID', '來源欄位缺失、重複或超過 Excel 範圍。', None)
+    seen = set()
+    for i, name in enumerate(names, 1):
+        if name in seen:
+            reject('SOURCE_CONTRACT_INVALID', '來源欄位缺失、重複或超過 Excel 範圍。', i)
+        seen.add(name)
     if type(header_row) is not int or not 1<=header_row<=MAX_ROWS or not 0<=preview_limit<=100:
         reject('XLSX_RANGE_INVALID','標題列或預覽範圍無效。',None)
     if last_row is not None and (type(last_row) is not int or not header_row<=last_row<=MAX_ROWS):
