@@ -40,6 +40,10 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        for case in self.cases:
+            for source_key in case.samples:
+                if not source_key.strip():
+                    raise ValueError('sample source key must not be blank')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
