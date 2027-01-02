@@ -57,6 +57,8 @@ class ContractInput(StrictInput):
 
     @model_validator(mode='after')
     def validate_contract(self):
+        if isinstance(self.sheet_name, str) and len(self.sheet_name.encode('utf-16-le', 'surrogatepass')) > 62:
+            raise ValueError('sheet_name exceeds 31 UTF-16 code units')
         if any(not s.strip() or '\x00' in s for s in (self.name,self.data_nature)):
             raise ValueError('source name and data nature are required')
         if '\x00' in self.description or (self.sheet_name is not None and '\x00' in self.sheet_name):
