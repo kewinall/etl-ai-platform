@@ -74,14 +74,18 @@ class Inference:
             state['integer_digits']=max(state['integer_digits'],integer_digits)
             state['scale']=max(state['scale'],scale)
 
-    def snapshot(self):
+    def snapshot(self, *, include_all_null=False):
         fields=[]
         for name,state in zip(self.names,self.columns,strict=True):
             options=state['possible']
             kind=next((k for k in ('BOOLEAN','DATE','DATETIME','INT64','DECIMAL') if k in options),'STRING') if state['non_null'] else 'STRING'
-            item={'name':name,'type':kind,'observed_null':bool(state['null']),
-                  'sampled_non_null':state['non_null'],'sampled_null':state['null'],
-                  'needs_confirmation':True}
+            if kind == 'DECIMAL' and state['integer_digits'] + state['scale'] > 38:
+                kind = 'STRING'
+            item = {'name': name, 'type': kind, 'observed_null': bool(state['null']),
+                    'sampled_non_null': state['non_null'], 'sampled_null': state['null'],
+                    'needs_confirmation': True}
+            if include_all_null:
+                item['all_null'] = bool(state['null']) and not state['non_null']
             if kind=='DECIMAL':
                 item.update(precision=state['integer_digits']+state['scale'],scale=state['scale'])
             if kind=='DATETIME':
