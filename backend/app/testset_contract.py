@@ -40,6 +40,11 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        for case in self.cases:
+            if case.expected.kind == 'ROWS':
+                for row in case.expected.rows:
+                    if any(len(key) > 100 for key in row):
+                        raise ValueError('row key exceeds 100 characters')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
