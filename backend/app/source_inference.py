@@ -53,6 +53,8 @@ def possible(value):
 
 class Inference:
     def __init__(self,names):
+        if any(isinstance(name, str) and (name.startswith('.') or name.endswith('.')) for name in names):
+            raise ValueError('invalid')
         self.total_fields=len(names)
         self.names=names[:MAX_FIELDS]
         self.rows=0
