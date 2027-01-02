@@ -215,6 +215,8 @@ def cell_value(cell,db,field,row):
 
 
 def column_index(reference,row):
+    if type(row) is not int or not 1 <= row <= 1048576:
+        reject('XLSX_CELL_REFERENCE','Excel 儲存格定位無效。',None,row)
     match=re.fullmatch(r'([A-Z]{1,3})([1-9][0-9]{0,6})',reference or '')
     if not match or int(match[2])!=row:
         reject('XLSX_CELL_REFERENCE','Excel 儲存格定位無效。',None,row)
