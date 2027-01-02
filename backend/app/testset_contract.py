@@ -40,6 +40,11 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        for case in self.cases:
+            if case.expected.kind == 'ROWS':
+                for row in case.expected.rows:
+                    if any(isinstance(value, str) and value.casefold() == '__missing__' for value in row.values()):
+                        raise ValueError('reserved row value: __MISSING__')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
