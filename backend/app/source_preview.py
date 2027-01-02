@@ -14,5 +14,7 @@ class Preview(list):
         if self.full or self.bytes+size>MAX_PREVIEW_BYTES:
             self.full=True
             return
+        if any(isinstance(value, (dict, list, tuple)) for value in row.values()):
+            raise ValueError("Preview rows must contain only flat values")
         self.bytes+=size
         super().append(row)
