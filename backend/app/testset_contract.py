@@ -40,6 +40,11 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        for case in self.cases:
+            for rows in case.samples.values():
+                for row in rows:
+                    if any(isinstance(value, str) and '\x00' in value for value in row.values()):
+                        raise ValueError('sample row contains a NUL character')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
