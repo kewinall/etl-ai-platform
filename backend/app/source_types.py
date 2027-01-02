@@ -36,6 +36,8 @@ class SourceField:
             reject('FIELD_TYPE_INVALID','不支援的欄位型別。',self.name)
         if self.classification not in {'PUBLIC','INTERNAL','CONFIDENTIAL','RESTRICTED'}:
             reject('CLASSIFICATION_INVALID','來源欄位資料分類不正確。',self.name)
+        if self.type != 'DATETIME' and self.timezone is not None:
+            reject('TIMEZONE_NOT_APPLICABLE', '只有 DATETIME 欄位可指定時區。', self.name)
         if type(self.nullable) is not bool:
             reject('NULLABLE_INVALID','nullable 必須為布林值。',self.name)
         for value in (self.length,self.byte_length):
