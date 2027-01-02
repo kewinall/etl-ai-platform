@@ -16,6 +16,8 @@ MAX_FRAGMENT_NODES=100_000
 
 def qname(name):
     uri,local=name
+    if not isinstance(local, str) or not local.strip():
+        raise DomainError(422, "XLSX_XML_INVALID", "Invalid XML local name")
     return '{'+uri+'}'+local if uri else local
 
 
