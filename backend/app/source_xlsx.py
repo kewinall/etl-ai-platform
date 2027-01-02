@@ -227,6 +227,12 @@ def column_index(reference,row):
 
 
 def inspect_xlsx(stream,fields,*,sheet_name=None,header_row=1,last_row=None,preview_limit=20):
+    if sheet_name is not None and (
+        not sheet_name.strip()
+        or len(sheet_name) > 31
+        or any(char in sheet_name for char in '[]:*?/\\')
+    ):
+        reject('XLSX_SHEET_INVALID', 'Excel 工作表名稱不得為空白、超過 31 字或含有禁用符號。', None)
     names=[f.name for f in fields]
     if not names or len(names)>MAX_COLS or len(set(names))!=len(names):
         reject('SOURCE_CONTRACT_INVALID','來源欄位缺失、重複或超過 Excel 範圍。',None)
