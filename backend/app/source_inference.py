@@ -53,6 +53,8 @@ def possible(value):
 
 class Inference:
     def __init__(self,names):
+        if any(isinstance(name, str) and len(name.encode('utf-8')) > 255 for name in names):
+            raise ValueError('Field name exceeds 255 UTF-8 bytes')
         self.total_fields=len(names)
         self.names=names[:MAX_FIELDS]
         self.rows=0
