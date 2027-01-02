@@ -9,6 +9,9 @@ class Preview(list):
         self.full=False
 
     def append(self,row):
+        for key in row:
+            if isinstance(key, str) and key.startswith('$'):
+                raise ValueError('row key must not start with $')
         size=2+sum(16+6*len(key.encode())+(6*len(value.encode()) if isinstance(value,str) else 8)
                    for key,value in row.items())
         if self.full or self.bytes+size>MAX_PREVIEW_BYTES:

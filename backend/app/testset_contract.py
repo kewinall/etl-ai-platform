@@ -40,6 +40,12 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        for case in self.cases:
+            if isinstance(case.expected, ExpectedRows):
+                for row in case.expected.rows:
+                    for key in row:
+                        if key.startswith('$'):
+                            raise ValueError('expected row key must not start with $')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
