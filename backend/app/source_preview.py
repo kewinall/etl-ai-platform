@@ -9,6 +9,8 @@ class Preview(list):
         self.full=False
 
     def append(self,row):
+        if isinstance(row, dict) and not row:
+            raise ValueError('empty row')
         size=2+sum(16+6*len(key.encode())+(6*len(value.encode()) if isinstance(value,str) else 8)
                    for key,value in row.items())
         if self.full or self.bytes+size>MAX_PREVIEW_BYTES:
