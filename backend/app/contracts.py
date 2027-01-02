@@ -14,6 +14,8 @@ class DomainError(Exception):
 def canonical(value: Any) -> bytes:
     # V1 forbids floats: precise decimals must be strings, never rounded doubles.
     def check(v):
+        if isinstance(v, (set, frozenset)):
+            raise DomainError(422, "JSON_SET_INVALID", "JSON 不支援集合。")
         if isinstance(v, float):
             raise DomainError(422, "DECIMAL_STRING_REQUIRED", "小數請使用十進位字串。")
         if isinstance(v, dict):
