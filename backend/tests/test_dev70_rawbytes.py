@@ -21,6 +21,13 @@ def test_a():
         signal.signal(signal.SIGALRM,old)
     child={"x":1}
     assert canonical([child,child])==b'[{"x":1},{"x":1}]'
+    class Rows(dict):
+        def values(self):return iter(super().values())
+    assert canonical(Rows(a=1))==b'{"a":1}'
+    assert canonical({1.5:0})==b'{"1.5":0}'
+    for value in [b"secret",bytearray(b"secret")]:
+        with pytest.raises(DomainError) as err:canonical(Rows(a=[value]))
+        assert (err.value.status,err.value.code)==(422,"JSON_BINARY_INVALID")
     import sys
     for value in (b"secret",bytearray(b"secret")):
         for _ in range(sys.getrecursionlimit()//3+40):value={"x":[(value,)]}
@@ -52,6 +59,13 @@ def test_b():
         signal.signal(signal.SIGALRM,old)
     child={"x":1}
     assert canonical([child,child])==b'[{"x":1},{"x":1}]'
+    class Rows(dict):
+        def values(self):return iter(super().values())
+    assert canonical(Rows(a=1))==b'{"a":1}'
+    assert canonical({1.5:0})==b'{"1.5":0}'
+    for value in [b"secret",bytearray(b"secret")]:
+        with pytest.raises(DomainError) as err:canonical(Rows(a=[value]))
+        assert (err.value.status,err.value.code)==(422,"JSON_BINARY_INVALID")
     import sys
     for value in (b"secret",bytearray(b"secret")):
         for _ in range(sys.getrecursionlimit()//3+40):value={"x":[(value,)]}

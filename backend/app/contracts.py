@@ -34,7 +34,7 @@ def canonical(value: Any) -> bytes:
                 active.add(ident)
                 stack.append((ident, True))
                 children = item.values() if isinstance(item, dict) else item
-                stack.extend((child, False) for child in reversed(children))
+                stack.extend((child, False) for child in reversed([child for child in children]))
     check(value)
     return json.dumps(value, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, allow_nan=False).encode()
