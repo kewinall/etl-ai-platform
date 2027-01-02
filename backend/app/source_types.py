@@ -34,6 +34,8 @@ class SourceField:
             reject('FIELD_NAME_INVALID','欄位名稱不可空白或包含 NUL。','name')
         if self.type not in {'STRING','INT64','DECIMAL','BOOLEAN','DATE','DATETIME'}:
             reject('FIELD_TYPE_INVALID','不支援的欄位型別。',self.name)
+        if not isinstance(self.classification, str):
+            reject('CLASSIFICATION_INVALID', '來源欄位資料分類不正確。', self.name)
         if self.classification not in {'PUBLIC','INTERNAL','CONFIDENTIAL','RESTRICTED'}:
             reject('CLASSIFICATION_INVALID','來源欄位資料分類不正確。',self.name)
         if type(self.nullable) is not bool:
