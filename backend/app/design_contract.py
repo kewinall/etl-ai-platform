@@ -28,6 +28,10 @@ class SourceBinding(StrictInput):
 
     @model_validator(mode='after')
     def valid_identifiers(self):
+        for value in (self.source_id, self.contract_revision_id):
+            parsed = UUID(value)
+            if str(parsed) != value or parsed.int == 0:
+                raise ValueError('Expected a lowercase canonical non-zero UUID')
         UUID(self.source_id)
         UUID(self.contract_revision_id)
         return self
