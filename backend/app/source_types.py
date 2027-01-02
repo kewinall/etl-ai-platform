@@ -38,6 +38,9 @@ class SourceField:
             reject('CLASSIFICATION_INVALID','來源欄位資料分類不正確。',self.name)
         if type(self.nullable) is not bool:
             reject('NULLABLE_INVALID','nullable 必須為布林值。',self.name)
+        for value in (self.length, self.byte_length):
+            if type(value) is int and value > 1048576:
+                reject('LENGTH_INVALID', '長度不可超過 1048576。', self.name)
         for value in (self.length,self.byte_length):
             if value is not None and (type(value) is not int or value<1):
                 reject('LENGTH_INVALID','長度必須為正整數。',self.name)
