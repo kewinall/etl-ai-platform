@@ -9,6 +9,8 @@ class Preview(list):
         self.full=False
 
     def append(self,row):
+        if any('\n' in key or '\r' in key for key in row):
+            raise ValueError('row key must not contain LF or CR')
         size=2+sum(16+6*len(key.encode())+(6*len(value.encode()) if isinstance(value,str) else 8)
                    for key,value in row.items())
         if self.full or self.bytes+size>MAX_PREVIEW_BYTES:
