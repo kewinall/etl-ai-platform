@@ -67,6 +67,10 @@ class ContractInput(StrictInput):
                     raise ValueError('noncanonical owner id')
             except (ValueError,TypeError):
                 raise ValueError('owner_user_id must be a canonical UUID') from None
+        if self.format == 'XLSX' and self.sheet_name is not None:
+            sheet_name = self.sheet_name
+            if not sheet_name.strip() or sheet_name.startswith("'") or sheet_name.endswith("'"):
+                raise ValueError('XLSX sheet_name must not be blank or begin or end with an apostrophe')
         names=[f.name for f in self.fields]
         if len(set(names))!=len(names):
             raise ValueError('duplicate fields')
