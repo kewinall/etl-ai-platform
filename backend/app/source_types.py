@@ -45,7 +45,7 @@ class SourceField:
                 or not 1<=self.precision<=38 or not 0<=self.scale<=self.precision):
             reject('DECIMAL_CONTRACT_INVALID','小數必須明定 precision 1–38 與 scale 0–precision。',self.name)
         if self.type == 'DATE' and self.format is not None:
-            if type(self.format) is not str or self.format != 'YYYY-MM-DD':
+            if not isinstance(self.format, str) or self.format != 'YYYY-MM-DD':
                 reject('DATE_FORMAT_INVALID', 'DATE 格式僅接受 YYYY-MM-DD 或 None。', self.name)
         if self.type=='DATETIME':
             if self.format!='ISO8601' or not self.timezone:
