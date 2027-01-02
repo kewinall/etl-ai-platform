@@ -40,6 +40,11 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        for case in self.cases:
+            if case.expected.kind == 'ROWS':
+                for row in case.expected.rows:
+                    if any(isinstance(key, str) and '\x7f' in key for key in row.keys()):
+                        raise ValueError('DEL is not allowed in row keys')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
