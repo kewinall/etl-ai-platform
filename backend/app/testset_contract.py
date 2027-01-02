@@ -40,6 +40,8 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        if any(not c.purpose.strip() for c in self.cases):
+            raise ValueError('test case purpose must not be blank')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
