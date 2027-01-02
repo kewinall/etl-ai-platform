@@ -53,6 +53,8 @@ def possible(value):
 
 class Inference:
     def __init__(self,names):
+        if any(not isinstance(name, str) or not name.strip() or '\x00' in name for name in names):
+            raise ValueError('Field names must be non-blank strings without NUL')
         self.total_fields=len(names)
         self.names=names[:MAX_FIELDS]
         self.rows=0
