@@ -41,6 +41,8 @@ class SourceField:
         for value in (self.length,self.byte_length):
             if value is not None and (type(value) is not int or value<1):
                 reject('LENGTH_INVALID','長度必須為正整數。',self.name)
+        if self.type != 'DECIMAL' and (self.scale is not None or self.precision is not None):
+            reject('DECIMAL_NOT_APPLICABLE', '僅 DECIMAL 欄位可指定 precision 或 scale。', self.name)
         if self.type=='DECIMAL' and (type(self.precision) is not int or type(self.scale) is not int
                 or not 1<=self.precision<=38 or not 0<=self.scale<=self.precision):
             reject('DECIMAL_CONTRACT_INVALID','小數必須明定 precision 1–38 與 scale 0–precision。',self.name)
