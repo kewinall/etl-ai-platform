@@ -32,6 +32,8 @@ class SourceField:
     def __post_init__(self):
         if not isinstance(self.name,str) or not self.name or '\x00' in self.name:
             reject('FIELD_NAME_INVALID','欄位名稱不可空白或包含 NUL。','name')
+        if any(1 <= ord(ch) <= 31 or ord(ch) == 127 for ch in self.name):
+            reject("FIELD_NAME_INVALID", "invalid", "name")
         if self.type not in {'STRING','INT64','DECIMAL','BOOLEAN','DATE','DATETIME'}:
             reject('FIELD_TYPE_INVALID','不支援的欄位型別。',self.name)
         if self.classification not in {'PUBLIC','INTERNAL','CONFIDENTIAL','RESTRICTED'}:
