@@ -1,0 +1,13 @@
+import pytest
+from app.contracts import DomainError
+from app.testset_contract import *
+def case(i,patch):
+    return Case(**(dict(id=i,purpose="ok",requirement_ids=["a"],samples={"s":[]},expected={"kind":"ROWS","rows":[{"a":"1"}]})|patch))
+def test_a():
+    x={'requirement_ids': ['a', 'a']}
+    with pytest.raises(ValueError):TestPlan(cases=[case("first",{}),case("second",x)])
+    assert TestPlan(cases=[case("a",{}),case("b",{"expected":{"kind":"ERROR","code":"DATE_INVALID"}})])
+def test_b():
+    x={'requirement_ids': ['a', 'b', 'a']}
+    with pytest.raises(ValueError):TestPlan(cases=[case("first",{}),case("second",x)])
+    assert TestPlan(cases=[case("a",{}),case("b",{"expected":{"kind":"ERROR","code":"DATE_INVALID"}})])
