@@ -18,6 +18,9 @@ def canonical(value: Any) -> bytes:
             isinstance(v, dict) and any(isinstance(k, (bytes, bytearray)) for k in v)
         ):
             raise DomainError(422, "JSON_BINARY_INVALID", "JSON 不接受二進位資料。")
+        if isinstance(v, tuple):
+            for item in v:
+                check(item)
         if isinstance(v, float):
             raise DomainError(422, "DECIMAL_STRING_REQUIRED", "小數請使用十進位字串。")
         if isinstance(v, dict):
