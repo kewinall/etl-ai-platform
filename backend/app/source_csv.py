@@ -103,13 +103,15 @@ def inspect_csv(stream, fields, preview_limit=20):
     rows=iter(records(chunks()))
     header=next(rows,None)
     if header!=names:
-        reject('CSV_HEADER_MISMATCH','CSV 欄名、欄數及順序必須與來源契約一致。',None,1)
+        actual = header if header is not None else []
+        position = next((index for index, (found, expected) in enumerate(zip(actual, names), start=1) if found != expected), min(len(actual), len(names)) + 1)
+        reject('CSV_HEADER_MISMATCH','CSV 欄名、欄數及順序必須與來源契約一致。',position,1)
     count=0
     preview=Preview(); inference=Inference(names)
     for row in rows:
         count+=1
         if len(row)!=len(fields):
-            reject('CSV_ROW_WIDTH','資料列欄數與契約不一致。',None,count+1)
+            reject('CSV_ROW_WIDTH','資料列欄數與契約不一致。',min(len(row),len(fields))+1,count+1)
         inference.observe(row)
         typed=[parse_cell(value,field,count+1) for value,field in zip(row,fields,strict=True)]
         if len(preview)<preview_limit:
