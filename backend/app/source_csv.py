@@ -113,7 +113,12 @@ def inspect_csv(stream, fields, preview_limit=20):
         inference.observe(row)
         typed=[parse_cell(value,field,count+1) for value,field in zip(row,fields,strict=True)]
         if len(preview)<preview_limit:
-            preview.append(dict(zip(names,typed,strict=True)))
+            preview.append({
+                name: "[REDACTED]"
+                if value is not None and field.classification in ("CONFIDENTIAL", "RESTRICTED")
+                else value
+                for name, value, field in zip(names, typed, fields, strict=True)
+            })
     return {'format':'CSV','digest':hasher.hexdigest(),**stats,'row_count':count,'preview':preview,
             'type_suggestions':inference.snapshot(),
             'preview_truncated':len(preview)<count}
