@@ -40,6 +40,11 @@ class TestPlan(StrictInput):
 
     @model_validator(mode='after')
     def unique_cases(self):
+        for case in self.cases:
+            for rows in case.samples.values():
+                for row in rows:
+                    if isinstance(row, dict) and not row:
+                        raise ValueError('empty sample row')
         if len({c.id for c in self.cases})!=len(self.cases):
             raise ValueError('duplicate test case IDs')
         return self
