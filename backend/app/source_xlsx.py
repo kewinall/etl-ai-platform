@@ -267,8 +267,8 @@ def inspect_sheet(archive,sheet,db,fields,header_row,last_row,preview_limit):
         inference.observe(values)
         typed=[parse_cell(value,field,row) for value,field in zip(values,fields,strict=True)]
         count+=1
-        if len(preview)<preview_limit:
-            preview.append(dict(zip(names,typed,strict=True)))
+        if not preview.full and len(preview) < preview_limit:
+            preview.append(dict(zip(names, typed, strict=True)))
     def blanks(first,last):
         if last>=first and (last-header_row+1)*len(fields)>MAX_CELLS:
             reject('XLSX_RECTANGLE_LIMIT','資料矩形超過 2,000,000 cells。',None,last)
