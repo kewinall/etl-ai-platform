@@ -57,6 +57,8 @@ class ContractInput(StrictInput):
 
     @model_validator(mode='after')
     def validate_contract(self):
+        if isinstance(self.sheet_name, str) and (self.sheet_name.startswith("'") or self.sheet_name.endswith("'")):
+            raise ValueError("sheet_name must not start or end with a single quote")
         if any(not s.strip() or '\x00' in s for s in (self.name,self.data_nature)):
             raise ValueError('source name and data nature are required')
         if '\x00' in self.description or (self.sheet_name is not None and '\x00' in self.sheet_name):
